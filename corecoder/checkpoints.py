@@ -71,6 +71,15 @@ def record(path: Path) -> None:
     _save()
 
 
+def record_pair(path: Path, prior: bytes | None, after: bytes | None) -> None:
+    """Record a completed mutation when the pre- and post-images were
+    captured outside ``record()`` (e.g. the write happened in a sandboxed
+    child and the runtime never saw the file mid-flight)."""
+    _ensure_loaded()
+    _stack.append(_Checkpoint(str(path), prior, after))
+    _save()
+
+
 def wrote(path: Path, content: bytes) -> None:
     """Record the bytes produced by the mutation that followed record()."""
     _ensure_loaded()
