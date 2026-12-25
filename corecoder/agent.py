@@ -16,6 +16,7 @@ from .context import ContextManager
 from .llm import LLM
 from .permissions import Permission
 from .prompt import PLAN_MODE_PROMPT, system_prompt
+from .sandbox import bind_broker, reset_broker
 from .tools import ALL_TOOLS
 from .tools.agent import AgentTool
 from .tools.base import Tool
@@ -32,11 +33,13 @@ class Agent:
         permission=None,
         hooks=None,
         project_instructions: str | None = None,
+        sandbox=None,
     ):
         self.llm = llm
         self.tools = tools if tools is not None else ALL_TOOLS
         self.permission = permission
         self.hooks = hooks
+        self.sandbox = sandbox
         self._tool_by_name = {t.name: t for t in self.tools}
         self.messages: list[dict] = []
         self.context = ContextManager(max_tokens=max_context_tokens)
@@ -187,10 +190,14 @@ class Agent:
         except TypeError as e:
             return f"Error: bad arguments for {tc.name}: {e}"
         # a tool that blows up gets reported back as text, never kills the loop
+        token = bind_broker(self.sandbox)
         try:
-            return tool.execute(**tc.arguments)
-        except Exception as e:  # noqa: BLE001
-            return f"Error executing {tc.name}: {e}"
+            try:
+                return tool.execute(**tc.arguments)
+            except Exception as e:  # noqa: BLE001
+                return f"Error executing {tc.name}: {e}"
+        finally:
+            reset_broker(token)
 
     def _exec_tools_parallel(self, tool_calls, on_tool=None) -> list[str]:
         """Run multiple tool calls concurrently using threads.

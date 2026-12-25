@@ -76,6 +76,11 @@ def _parse_args():
     p.add_argument("-p", "--prompt", help="One-shot prompt (non-interactive mode)")
     p.add_argument("--yes", action="store_true", help="Auto-approve every tool call (for scripts and CI)")
     p.add_argument(
+        "--sandbox",
+        choices=["workspace-write", "read-only"],
+        help="Run tool execution inside the OS sandbox (Landlock + seccomp + cgroup/rlimit) for this directory",
+    )
+    p.add_argument(
         "--allow-tool",
         action="append",
         default=[],
@@ -950,6 +955,28 @@ def main():
         permission = Permission(allowed_tools=args.allow_tool)
     else:
         permission = Permission(ask=_ask_permission, persist_path=DEFAULT_STORE)
+
+    sandbox = None
+    if args.sandbox:
+        from .sandbox import SandboxBroker, SandboxPolicy
+
+        try:
+            if args.sandbox == "workspace-write":
+                policy = SandboxPolicy.workspace_write(Path.cwd())
+            else:
+                policy = SandboxPolicy.read_only(Path.cwd())
+        except ValueError as exc:
+            err_console.print(f"Sandbox policy error: {exc}", style="red", markup=False)
+            raise SystemExit(1) from None
+        sandbox = SandboxBroker(policy)
+        if sandbox.backend == "local":
+            err_console.print(
+                "Sandbox isolation is unavailable here; running without OS isolation.",
+                style="yellow", markup=False,
+            )
+        else:
+            err_console.print(f"Sandbox: {policy.name} ({sandbox.backend})", style="dim", markup=False)
+
     try:
         agent = Agent(
             llm=llm,
@@ -958,6 +985,7 @@ def main():
             permission=permission,
             hooks=load_hooks(),
             project_instructions=project_instructions,
+            sandbox=sandbox,
         )
     except Exception as exc:
         if json_output:

@@ -9,11 +9,10 @@ Claude Code's BashTool is 1,143 lines. This is the distilled version:
 
 import os
 import re
-import subprocess
 import threading
 from typing import ClassVar
 
-from ..shell import run_shell
+from ..sandbox import SandboxRequest, get_broker
 from .base import Tool
 
 # Track cwd across commands (Claude Code does this too). Thread-local, so that
@@ -83,39 +82,31 @@ class BashTool(Tool):
         # use this thread's own tracked working directory
         cwd = get_tracked_cwd() or os.getcwd()
 
-        try:
-            proc = run_shell(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                cwd=cwd,
-            )
-
-            # track cd commands so next command runs in the right place
-            if proc.returncode == 0:
-                _update_cwd(command, cwd)
-            out = proc.stdout
-            if proc.stderr:
-                out += f"\n[stderr]\n{proc.stderr}"
-            if proc.returncode != 0:
-                out += f"\n[exit code: {proc.returncode}]"
-            # keep head + tail to preserve the most useful info
-            if len(out) > 15_000:
-                out = (
-                    out[:6000]
-                    + f"\n\n... truncated ({len(out)} chars total) ...\n\n"
-                    + out[-3000:]
-                )
-            return out.strip() or "(no output)"
-        except subprocess.TimeoutExpired:
+        request = SandboxRequest(kind="shell", cwd=cwd, command=command, timeout_s=timeout)
+        result = get_broker().execute(request)
+        if result.setup_error:
+            if result.backend == "local":
+                return f"Error running command: {result.setup_error}"
+            return f"Error: sandbox setup failed: {result.setup_error}"
+        if result.timed_out:
             return f"Error: timed out after {timeout}s"
-        except Exception as e:  # noqa: BLE001
-            # anything else from the OS (spawn failure etc.) also comes back as text
-            return f"Error running command: {e}"
+
+        # track cd commands so next command runs in the right place
+        if result.exit_code == 0:
+            _update_cwd(command, cwd)
+        out = result.stdout
+        if result.stderr:
+            out += f"\n[stderr]\n{result.stderr}"
+        if result.exit_code not in (0, None):
+            out += f"\n[exit code: {result.exit_code}]"
+        # keep head + tail to preserve the most useful info
+        if len(out) > 15_000:
+            out = (
+                out[:6000]
+                + f"\n\n... truncated ({len(out)} chars total) ...\n\n"
+                + out[-3000:]
+            )
+        return out.strip() or "(no output)"
 
 
 def _check_dangerous(cmd: str) -> str | None:

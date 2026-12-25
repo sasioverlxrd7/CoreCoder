@@ -3,8 +3,8 @@
 from pathlib import Path
 from typing import ClassVar
 
-from ..checkpoints import record as _record_checkpoint
-from ..checkpoints import wrote as _record_write
+from ..checkpoints import record_pair as _record_pair
+from ..sandbox import file_op
 from .base import Tool
 from .edit import _changed_files
 
@@ -36,13 +36,14 @@ class WriteFileTool(Tool):
         try:
             with FILE_MUTATION_LOCK:
                 p = Path(file_path).expanduser().resolve()
-                p.parent.mkdir(parents=True, exist_ok=True)
-                _record_checkpoint(p)
-                p.write_text(content, encoding="utf-8")
-                _record_write(p, p.read_bytes())
-                _changed_files.add(str(p))
-            n_lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
-            return f"Wrote {n_lines} lines to {file_path}"
+                prior = p.read_bytes() if p.exists() else None
+                result = file_op("write", {"file_path": file_path, "content": content})
+                if result.setup_error:
+                    return f"Error: {result.setup_error}"
+                if result.meta.get("ok"):
+                    _record_pair(p, prior, content.encode("utf-8"))
+                    _changed_files.add(str(p))
+                return result.stdout
         except Exception as e:  # noqa: BLE001
             # boundary: the agent gets an error string, not a traceback
             return f"Error: {e}"
