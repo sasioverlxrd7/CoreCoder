@@ -11,11 +11,15 @@ uid, so it would trip on the user's existing desktop processes.
 from __future__ import annotations
 
 import os
-import resource
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:  # Windows: the sandbox launcher only runs on Linux
+    resource = None
 
 from .policy import ResourceLimits
 
@@ -139,6 +143,8 @@ class CgroupManager:
 def apply_rlimits(limits: ResourceLimits, *, memory: bool = True) -> None:
     """Set per-process rlimits in the child.  ``memory=False`` when a cgroup
     already enforces memory.max (avoid RLIMIT_AS double-counting)."""
+    if resource is None:
+        raise RuntimeError("rlimit is not available on this platform")
     if limits.cpu_seconds:
         cpu = int(limits.cpu_seconds)
         resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
