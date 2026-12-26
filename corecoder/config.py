@@ -4,9 +4,11 @@ import json
 import math
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from .memory import MemoryConfig
 
 CONFIG_FILE = Path.home() / ".corecoder" / "config.json"
 
@@ -163,6 +165,7 @@ class Config:
     provider: str = "openai"
     fallback_models: tuple[str, ...] = ()
     max_cost_usd: float | None = None
+    memory: MemoryConfig = field(default_factory=MemoryConfig.from_env)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -190,4 +193,5 @@ class Config:
                 if model.strip()
             ),
             max_cost_usd=_optional_budget(),
+            memory=MemoryConfig.from_env(),
         )
