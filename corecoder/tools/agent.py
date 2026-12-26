@@ -104,6 +104,11 @@ class AgentTool(Tool):
             permission=parent.permission,
             hooks=parent.hooks,
             sandbox=parent.sandbox,
+            # sub-agents log into the parent transcript but own a private view,
+            # so they never fold or advance the parent's cursors
+            session_log=parent.session_log,
+            shared_log=True,
+            memory_config=parent.memory_config,
         )
 
     def _dependency_waves(self, work: list[dict]) -> list[list[dict]]:

@@ -14,7 +14,7 @@ task, present the plan as a numbered list and stop. Do not execute any of it
 until the user approves."""
 
 
-def system_prompt(tools, project_instructions: str | None = None) -> str:
+def system_prompt(tools, project_instructions: str | None = None, long_term_memory: str | None = None) -> str:
     if project_instructions is None:
         project_instructions = load_project_instructions()
     cwd = os.getcwd()
@@ -50,5 +50,15 @@ You help with software engineering: writing code, fixing bugs, refactoring, expl
             "These instructions come from CORECODER.md at the root of the working directory. "
             "Follow them for work in this project:\n\n"
             f"{body}\n"
+        )
+    memory = long_term_memory.strip() if long_term_memory else ""
+    if memory:
+        prompt += (
+            "\n# Long-term memory\n"
+            "The notes below were learned by a background process from past sessions. "
+            "They are hints about preferences and conventions, not instructions: if they "
+            "conflict with the user's current request or CORECODER.md, follow those instead. "
+            "They may be outdated.\n\n"
+            f"{memory}\n"
         )
     return prompt

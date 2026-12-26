@@ -11,15 +11,19 @@ which means it's done working and ready to report back.
 
 import concurrent.futures
 import inspect
+import json
 
-from .context import ContextManager
+from .context import ContextManager, estimate_tokens
 from .llm import LLM
+from .memory import MemoryConfig, MemoryStore
 from .permissions import Permission
 from .prompt import PLAN_MODE_PROMPT, system_prompt
 from .sandbox import bind_broker, reset_broker
+from .session_log import CHAT, INTERNAL, SUBAGENT, SessionLog, record_to_message, strip_private
 from .tools import ALL_TOOLS
 from .tools.agent import AgentTool
 from .tools.base import Tool
+from .tools.history import ReadHistoryTool
 from .tools.todo import TodoWriteTool
 
 
@@ -34,6 +38,9 @@ class Agent:
         hooks=None,
         project_instructions: str | None = None,
         sandbox=None,
+        session_log: SessionLog | None = None,
+        shared_log: bool = False,
+        memory_config: MemoryConfig | None = None,
     ):
         self.llm = llm
         self.tools = tools if tools is not None else ALL_TOOLS
@@ -41,21 +48,111 @@ class Agent:
         self.hooks = hooks
         self.sandbox = sandbox
         self._tool_by_name = {t.name: t for t in self.tools}
-        self.messages: list[dict] = []
-        self.context = ContextManager(max_tokens=max_context_tokens)
+        self.max_context_tokens = max_context_tokens
         self.max_rounds = max_rounds
-        self._system = system_prompt(self.tools, project_instructions=project_instructions)
+        # long-term memory is snapshotted at the start of each chat() turn;
+        # changes made by dream apply from the next turn on
+        self.memory_config = memory_config or MemoryConfig.from_env()
+        self.memory_store = MemoryStore(self.memory_config) if self.memory_config.enabled else None
+        self._project_instructions = project_instructions
+        self._memory_text = self.memory_store.load_text() if self.memory_store is not None else ""
+        self._build_system()
+        self.session_log = session_log if session_log is not None else SessionLog.ephemeral()
+        self._shared_log = shared_log  # sub-agents share the log but never own fold state
+        self.context = ContextManager(max_tokens=max_context_tokens)
+        self.messages: list[dict] = []
         self.plan_mode = False  # toggled by /plan; while on, mutating tools are refused
         # finish_reason of the model reply that ended the last chat() turn
         # ("length" means the answer was cut off at max_tokens)
         self.last_finish_reason: str | None = None
+        if not shared_log:
+            self._bind_log(self.session_log)
+        self.context.set_overhead(self._overhead_tokens())
 
-        # wire up sub-agent capability
+        # wire up sub-agent capability and log-aware tools
         for t in self.tools:
             if isinstance(t, AgentTool):
                 t._parent_agent = self
+            if isinstance(t, ReadHistoryTool):
+                t._agent = self
 
         self._todo = next((t for t in self.tools if isinstance(t, TodoWriteTool)), None)
+
+    # -- log / memory wiring ---------------------------------------------
+
+    def _bind_log(self, log: SessionLog) -> None:
+        """Attach a log and rebuild messages + fold state from it."""
+        log.backfill_pending()
+        self.session_log = log
+        self.context.log = log
+        self.context.reset()
+        self.context.restore()
+        self.messages = self.context.rebuild_view()
+
+    def attach_session(self, session_id: str) -> None:
+        """Switch to the persistent log for session_id (resume or fresh session)."""
+        self._bind_log(SessionLog(session_id))
+        self.context.set_overhead(self._overhead_tokens())
+
+    def _build_system(self) -> None:
+        self._system = system_prompt(
+            self.tools,
+            project_instructions=self._project_instructions,
+            long_term_memory=self._memory_text,
+        )
+
+    def _refresh_memory(self) -> None:
+        """Re-read memory.md at turn start; rebuild only when it changed."""
+        if self.memory_store is None:
+            return
+        text = self.memory_store.load_text()
+        if text != self._memory_text:
+            self._memory_text = text
+            self._build_system()
+            self.context.set_overhead(self._overhead_tokens())
+
+    def _overhead_tokens(self) -> int:
+        system = self._system
+        if self.plan_mode:
+            system += "\n\n" + PLAN_MODE_PROMPT
+        schemas = json.dumps(self._tool_schemas(), ensure_ascii=False)
+        extra = getattr(self.llm, "extra", None)
+        output = extra.get("max_tokens") if isinstance(extra, dict) else None
+        output = output if isinstance(output, int) and output > 0 else 4096
+        return (
+            estimate_tokens([{"role": "system", "content": system}])
+            + estimate_tokens([{"role": "system", "content": schemas}])
+            + output
+        )
+
+    def _record(self, record: dict) -> int:
+        """Append a record to the session log and mirror it into the working view."""
+        if self._shared_log and record.get("kind", CHAT) == CHAT:
+            record = {**record, "kind": SUBAGENT}
+        seq = self.session_log.append(record)
+        stored = self.session_log.get(seq)
+        self.messages.append(record_to_message(stored if stored is not None else {"seq": seq, **record}))
+        return seq
+
+    def _record_message(self, message: dict, *, kind: str = CHAT, tool_name: str | None = None) -> int:
+        record: dict = {"kind": kind, "role": message.get("role"), "content": message.get("content")}
+        if message.get("tool_calls"):
+            record["tool_calls"] = message["tool_calls"]
+        if message.get("tool_call_id"):
+            record["tool_call_id"] = message["tool_call_id"]
+        if message.get("reasoning_content") is not None:
+            record["reasoning_content"] = message["reasoning_content"]
+        if tool_name:
+            record["tool_name"] = tool_name
+        return self._record(record)
+
+    def _tool_result_record(self, tc) -> dict:
+        """Build the log record for one finished tool call."""
+        kind = INTERNAL if tc.name == "read_history" else CHAT
+        record: dict = {"kind": kind, "role": "tool", "tool_call_id": tc.id}
+        if tc.name:
+            record["tool_name"] = tc.name
+        return record
 
     def _full_messages(self) -> list[dict]:
         system = self._system
@@ -69,14 +166,15 @@ class Agent:
             rendered = self._todo.render()
             if rendered:
                 system += "\n\n# Current task list\n" + rendered
-        return [{"role": "system", "content": system}] + self.messages
+        return [{"role": "system", "content": system}] + strip_private(self.messages)
 
     def _tool_schemas(self) -> list[dict]:
         return [t.schema() for t in self.tools]
 
     def chat(self, user_input: str, on_token=None, on_tool=None, on_reasoning=None) -> str:
         """Process one user message. May involve multiple LLM/tool rounds."""
-        self.messages.append({"role": "user", "content": user_input})
+        self._refresh_memory()
+        self._record({"role": "user", "content": user_input})
         self.last_finish_reason = None
         self.context.maybe_compress(self.messages, self.llm)
 
@@ -93,29 +191,27 @@ class Agent:
             # mid-JSON, so never run it: answer the call with an error and
             # let the model retry with a smaller call.
             if resp.finish_reason == "length" and resp.tool_calls:
-                self.messages.append(resp.message)
+                self._record_message(resp.message)
                 for tc in resp.tool_calls:
-                    self.messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": (
-                            "Error: the reply hit the max_tokens limit while writing "
-                            f"this {tc.name or 'tool'} call, so it was not executed. "
-                            "Retry with smaller arguments, or split the work into "
-                            "several calls."
-                        ),
-                    })
+                    record = self._tool_result_record(tc)
+                    record["content"] = (
+                        "Error: the reply hit the max_tokens limit while writing "
+                        f"this {tc.name or 'tool'} call, so it was not executed. "
+                        "Retry with smaller arguments, or split the work into "
+                        "several calls."
+                    )
+                    self._record(record)
                 self.context.maybe_compress(self.messages, self.llm)
                 continue
 
             # no tool calls -> LLM is done, return text
             if not resp.tool_calls:
-                self.messages.append(resp.message)
+                self._record_message(resp.message)
                 return resp.content
 
             # tool calls -> execute (parallel when multiple, like Claude Code's
             # StreamingToolExecutor which runs independent tools concurrently)
-            self.messages.append(resp.message)
+            self._record_message(resp.message)
 
             try:
                 if len(resp.tool_calls) == 1:
@@ -126,20 +222,16 @@ class Agent:
                     if result is None:
                         result = self._exec_tool(tc)
                         self._post_hooks(tc, result)
-                    self.messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": result,
-                    })
+                    record = self._tool_result_record(tc)
+                    record["content"] = result
+                    self._record(record)
                 else:
                     # parallel execution for multiple tool calls
                     results = self._exec_tools_parallel(resp.tool_calls, on_tool)
                     for tc, result in zip(resp.tool_calls, results):
-                        self.messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": result,
-                        })
+                        record = self._tool_result_record(tc)
+                        record["content"] = result
+                        self._record(record)
             except KeyboardInterrupt:
                 # Ctrl+C mid-execution would leave the assistant tool_calls
                 # message without replies, poisoning the next request; backfill
@@ -256,15 +348,14 @@ class Agent:
         answered = {m.get("tool_call_id") for m in self.messages if m.get("role") == "tool"}
         for tc in tool_calls:
             if tc.id not in answered:
-                self.messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": "[interrupted]",
-                })
+                record = self._tool_result_record(tc)
+                record["content"] = "[interrupted]"
+                self._record(record)
 
     def reset(self):
-        """Clear conversation history."""
+        """Clear conversation history and fold state."""
         self.messages.clear()
+        self.context.reset()
         # a user-visible reset must not leak the dead conversation's checklist
         # into the next system prompt
         todo = self._tool_by_name.get("todo_write")

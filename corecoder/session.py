@@ -50,8 +50,30 @@ def _new_session_id() -> str:
     return f"session_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
 
+def new_session_id() -> str:
+    """Public helper for callers that need an id before the first save."""
+    return _new_session_id()
+
+
+def ensure_session_log(saved: "SavedSession") -> None:
+    """Seed a persistent transcript log when resuming a legacy session."""
+    from .session_log import SessionLog
+
+    log = SessionLog(saved.session_id)
+    if not log.exists():
+        log.seed_from_messages(saved.messages)
+
+
 def _session_path(session_id: str) -> Path:
     path = (SESSIONS_DIR / f"{_normalize_session_id(session_id)}.json").resolve()
+    root = SESSIONS_DIR.resolve()
+    if root != path.parent:
+        raise ValueError("Invalid session id")
+    return path
+
+
+def _log_path(session_id: str) -> Path:
+    path = (SESSIONS_DIR / f"{_normalize_session_id(session_id)}.jsonl").resolve()
     root = SESSIONS_DIR.resolve()
     if root != path.parent:
         raise ValueError("Invalid session id")
@@ -193,11 +215,20 @@ def _write_session(
                 title = None
         if preserve_usage and usage is None:
             usage = _parse_usage(existing.get("usage"))
+    # The transcript lives in the append-only <id>.jsonl log; session.json is
+    # metadata only. If no log exists yet (API/fork/legacy callers passing
+    # messages directly), seed one so the session stays resumable.
+    from .session_log import SessionLog
+
+    log = SessionLog(session_id)
+    if not log.exists():
+        if messages:
+            log.seed_from_messages(messages)
+        log.touch()
     data = {
         "id": session_id,
         "model": model,
         "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "messages": messages,
     }
     if cwd:
         data["cwd"] = cwd
@@ -304,7 +335,10 @@ def fork_session(saved: SavedSession, before_turn: int) -> str:
 
 def delete_session(saved: SavedSession) -> None:
     """Remove the archive for a validated session record."""
+    from .session_log import SessionLog
+
     _session_path(saved.session_id).unlink()
+    SessionLog(saved.session_id).unlink()
 
 
 def common_message_prefix(left: list[dict], right: list[dict]) -> int:
@@ -502,7 +536,7 @@ def read_session(session_id: str) -> SavedSession:
     return _parse_session_data(path.stem, data)
 
 
-def _parse_session_data(session_id: str, data: object) -> SavedSession:
+def _parse_session_data(session_id: str, data: object, *, log_path: Path | None = None) -> SavedSession:
     if not isinstance(data, dict):
         raise SessionFormatError("Expected a session object")
 
@@ -511,6 +545,16 @@ def _parse_session_data(session_id: str, data: object) -> SavedSession:
         raise SessionFormatError("Expected a model name")
 
     messages = data.get("messages")
+    if messages is None:
+        # current format: transcript is derived from the session's jsonl log
+        from .session_log import SessionLog
+
+        log = SessionLog(session_id, path=log_path) if log_path is not None else SessionLog(session_id)
+        if not log.exists():
+            raise SessionFormatError("Session transcript log is missing")
+        context = ContextManager(max_tokens=128_000, log=log)
+        context.restore()
+        messages = context.rebuild_view()
     if not isinstance(messages, list) or any(
         not isinstance(message, dict) or not isinstance(message.get("role"), str) or not message["role"].strip()
         for message in messages
@@ -905,10 +949,12 @@ def backup_all_sessions(destination: Path, *, cwd: Path | None = None) -> list[d
         for metadata in list_sessions(cwd=cwd, limit=None):
             session_id = metadata["id"]
             raw = _session_path(session_id).read_bytes()
-            saved = _parse_session_data(session_id, json.loads(raw.decode("utf-8")))
+            log_path = _log_path(session_id)
+            log_raw = log_path.read_bytes() if log_path.exists() else None
+            saved = _parse_session_data(session_id, json.loads(raw.decode("utf-8")), log_path=log_path)
             filename = f"{saved.session_id}.json"
             (staging / filename).write_bytes(raw)
-            records.append({
+            record = {
                 "id": saved.session_id,
                 "model": saved.model,
                 "saved_at": saved.saved_at,
@@ -917,7 +963,14 @@ def backup_all_sessions(destination: Path, *, cwd: Path | None = None) -> list[d
                 "bytes": len(raw),
                 "stored_messages": len(saved.messages),
                 "retained_turns": len(saved.retained_turn_starts()),
-            })
+            }
+            if log_raw is not None:
+                log_name = f"{saved.session_id}.jsonl"
+                (staging / log_name).write_bytes(log_raw)
+                record["log_file"] = log_name
+                record["log_sha256"] = hashlib.sha256(log_raw).hexdigest()
+                record["log_bytes"] = len(log_raw)
+            records.append(record)
         (staging / "index.json").write_text(
             json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )
@@ -940,7 +993,7 @@ def restore_all_sessions(backup_dir: Path) -> RestoreReport:
     if not isinstance(index, list):
         raise TypeError("Expected a list in backup index.json")
 
-    pending: list[tuple[str, bytes]] = []
+    pending: list[tuple[str, bytes, bytes | None]] = []
     seen: set[str] = set()
     for position, record in enumerate(index, 1):
         if not isinstance(record, dict):
@@ -968,16 +1021,35 @@ def restore_all_sessions(backup_dir: Path) -> RestoreReport:
         raw = archive.read_bytes()
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest.lower():
             raise ValueError(f"Backup archive does not match its index: {filename}")
+        log_raw: bytes | None = None
+        log_backup: Path | None = None
+        if "log_file" in record or "log_sha256" in record or "log_bytes" in record:
+            log_filename = record.get("log_file")
+            log_digest = record.get("log_sha256")
+            log_size = record.get("log_bytes")
+            if (
+                log_filename != f"{session_id}.jsonl"
+                or not isinstance(log_digest, str)
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", log_digest)
+                or not _nonneg_int(log_size)
+            ):
+                raise ValueError(f"Invalid log archive in backup index entry {position}")
+            log_backup = backup / log_filename
+            if log_backup.is_symlink() or not log_backup.is_file():
+                raise ValueError(f"Backup log not found: {log_filename}")
+            log_raw = log_backup.read_bytes()
+            if len(log_raw) != log_size or hashlib.sha256(log_raw).hexdigest() != log_digest.lower():
+                raise ValueError(f"Backup log does not match its index: {log_filename}")
         try:
-            _parse_session_data(session_id, json.loads(raw.decode("utf-8")))
+            _parse_session_data(session_id, json.loads(raw.decode("utf-8")), log_path=log_backup)
         except ValueError as exc:
             raise ValueError(f"Invalid session archive in backup: {filename}") from exc
-        pending.append((session_id, raw))
+        pending.append((session_id, raw, log_raw))
         seen.add(session_id)
 
     restored = 0
     skipped = 0
-    for session_id, raw in pending:
+    for session_id, raw, log_raw in pending:
         raw_path = SESSIONS_DIR / f"{session_id}.json"
         if raw_path.exists() or raw_path.is_symlink():
             skipped += 1
@@ -988,6 +1060,13 @@ def restore_all_sessions(backup_dir: Path) -> RestoreReport:
             _publish_session_bytes(target, raw, create_only=True)
         except FileExistsError:
             skipped += 1
-        else:
-            restored += 1
+            continue
+        if log_raw is not None:
+            log_target = _log_path(session_id)
+            if not log_target.exists():
+                try:
+                    _publish_session_bytes(log_target, log_raw, create_only=True)
+                except FileExistsError:
+                    pass
+        restored += 1
     return RestoreReport(restored=restored, skipped=skipped)

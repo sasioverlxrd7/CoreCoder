@@ -1,15 +1,25 @@
-"""Multi-layer context compression.
+"""Multi-layer context compression over an append-only session log.
 
-Claude Code uses a 4-layer strategy:
-  1. HISTORY_SNIP   - trim old tool outputs to a one-line summary
-  2. Microcompact   - LLM-powered summary of old turns (cached)
-  3. CONTEXT_COLLAPSE - aggressive compression when nearing hard limit
-  4. Autocompact    - periodic background compaction
+The log (``session_log.SessionLog``) is authoritative and never rewritten.
+The message list the model sees is a *view*:
 
-CoreCoder implements the same idea in 3 layers:
-  Layer 1 (tool_snip)   - replace verbose tool results with truncated versions
-  Layer 2 (summarize)   - LLM-powered summary of old conversation
-  Layer 3 (hard_collapse) - last resort: drop everything except summary + recent
+    [summary preamble] + log records with seq > fold_seq
+
+Three layers, each triggered by its own fraction of the *usable* window
+(``max_tokens`` minus system prompt, tool schemas, memory and output reserve):
+
+  Layer 1 (tool_snip)      - replace verbose tool results in the view with a
+                             head/tail stub that points back into the log
+                             via ``ref=#seq`` (never touches the log)
+  Layer 2 (summarize)      - fold the oldest messages into a rolling summary,
+                             incrementally: only records between the old and
+                             new fold_seq are summarized, and the previous
+                             summary is carried forward verbatim
+  Layer 3 (hard_collapse)  - emergency fold keeping only the last few messages
+                             (same fold watermark; never re-summarizes a summary)
+
+L2 and L3 share one ``fold_seq`` watermark and each fold is persisted as a
+``state`` record in the log, so a resumed session rebuilds the exact view.
 """
 
 from __future__ import annotations
@@ -20,9 +30,16 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .llm import LLM
+    from .session_log import SessionLog
 
-_CJK_RE = re.compile(r"[一-鿿㐀-䶿豈-﫿　-〿＀-･]")
+_CJK_RE = re.compile(r"[一-鿿㐀-䶿豈-﫿　-〿＀-･]")
 _SYMBOL_RE = re.compile(r"[^\w\s]")
+
+_KEEP_RECENT_MIN = 8
+_FOLD_TARGET_FRACTION = 0.6
+_COLLAPSE_TARGET_FRACTION = 0.5
+_FLATTEN_MSG_CHARS = 1000
+_FLATTEN_TOTAL_CHARS = 20_000
 
 
 def _approx_tokens(text: str) -> int:
@@ -65,49 +82,164 @@ def context_usage(messages: list[dict]) -> dict:
 
 
 class ContextManager:
-    def __init__(self, max_tokens: int = 128_000):
+    def __init__(self, max_tokens: int = 128_000, log: "SessionLog | None" = None):
         self.max_tokens = max_tokens
-        # layer thresholds (fraction of max_tokens)
-        self._snip_at = int(max_tokens * 0.50)    # 50% -> snip tool outputs
-        self._summarize_at = int(max_tokens * 0.70)  # 70% -> LLM summarize
-        self._collapse_at = int(max_tokens * 0.90)   # 90% -> hard collapse
+        self.log = log
+        self.overhead_tokens = 0
+        self.usable_tokens = max_tokens
+        self.fold_seq = 0
+        self.summary = ""
+        self.summary_marker = "compress"  # "compress" | "collapse"
+        self._recalc()
+
+    # -- thresholds ------------------------------------------------------
+
+    def _recalc(self) -> None:
+        usable = self.max_tokens - self.overhead_tokens
+        if self.overhead_tokens > 0:
+            # never collapse the window to nothing on tiny configurations
+            usable = max(usable, min(8000, self.max_tokens))
+        self.usable_tokens = max(1, usable)
+        # layer thresholds are fractions of the *usable* window
+        self._snip_at = int(self.usable_tokens * 0.50)       # 50% -> snip tool outputs
+        self._summarize_at = int(self.usable_tokens * 0.70)  # 70% -> LLM fold
+        self._collapse_at = int(self.usable_tokens * 0.90)   # 90% -> hard fold
+
+    def set_overhead(self, tokens: int) -> None:
+        """Record fixed window costs: system prompt, tool schemas, memory, output."""
+        self.overhead_tokens = max(0, int(tokens))
+        self._recalc()
 
     @property
     def compaction_thresholds(self) -> tuple[int, int, int]:
         return self._snip_at, self._summarize_at, self._collapse_at
 
-    def maybe_compress(self, messages: list[dict], llm: LLM | None = None, *, force: bool = False) -> bool:
-        """Apply compression layers as needed. Returns True if any compression happened."""
+    # -- log-backed state ------------------------------------------------
+
+    def restore(self) -> None:
+        """Load fold state from the log's latest state snapshot."""
+        if self.log is None:
+            return
+        context = self.log.state().get("context", {})
+        fold_seq = context.get("fold_seq")
+        if isinstance(fold_seq, int) and fold_seq >= 0:
+            self.fold_seq = fold_seq
+        if isinstance(context.get("summary"), str):
+            self.summary = context["summary"]
+        if context.get("marker") in ("compress", "collapse"):
+            self.summary_marker = context["marker"]
+
+    def _persist_context(self) -> None:
+        if self.log is None:
+            return
+        self.log.append_state(context={
+            "fold_seq": self.fold_seq,
+            "summary": self.summary,
+            "marker": self.summary_marker,
+        })
+
+    def reset(self) -> None:
+        self.fold_seq = 0
+        self.summary = ""
+        self.summary_marker = "compress"
+
+    _SUMMARY_MARKER = "[Context compressed - conversation summary]"
+    _COLLAPSE_MARKER = "[Hard context reset]"
+    _SUMMARY_ACK = "Got it, I have the context from our earlier conversation."
+    _COLLAPSE_ACK = "Context restored. Continuing from where we left off."
+
+    def _marker(self) -> str:
+        return self._COLLAPSE_MARKER if self.summary_marker == "collapse" else self._SUMMARY_MARKER
+
+    def _ack(self) -> str:
+        return self._COLLAPSE_ACK if self.summary_marker == "collapse" else self._SUMMARY_ACK
+
+    def rebuild_view(self) -> list[dict]:
+        """Derive the working message view from the log and fold state."""
+        from .session_log import record_to_message
+
+        messages: list[dict] = []
+        if self.summary:
+            messages.append({"role": "user", "content": f"{self._marker()}\n{self.summary}"})
+            messages.append({"role": "assistant", "content": self._ack()})
+        if self.log is not None:
+            for record in self.log.records_since(self.fold_seq):
+                messages.append(record_to_message(record))
+        return messages
+
+    @classmethod
+    def has_summary_prefix(cls, messages: list[dict]) -> bool:
+        if len(messages) < 2 or messages[0].get("role") != "user":
+            return False
+        content = messages[0].get("content")
+        if not isinstance(content, str):
+            return False
+        return any(
+            content.startswith(marker + "\n") and messages[1] == {"role": "assistant", "content": ack}
+            for marker, ack in ((cls._SUMMARY_MARKER, cls._SUMMARY_ACK), (cls._COLLAPSE_MARKER, cls._COLLAPSE_ACK))
+        )
+
+    @classmethod
+    def _split_prior_summary(cls, messages: list[dict]) -> tuple[str, list[dict]]:
+        """Separate a summary this manager wrote from the turns after it."""
+        if len(messages) >= 2 and messages[0].get("role") == "user":
+            head = messages[0].get("content") if isinstance(messages[0].get("content"), str) else ""
+            for marker in (cls._SUMMARY_MARKER, cls._COLLAPSE_MARKER):
+                if head.startswith(marker):
+                    prior = head[len(marker):].lstrip("\n")
+                    rest = messages[1:]
+                    if rest and rest[0].get("role") == "assistant":
+                        rest = rest[1:]
+                    return prior, rest
+        return "", messages
+
+    # -- compression -----------------------------------------------------
+
+    def maybe_compress(self, messages: list[dict], llm: "LLM | None" = None, *, force: bool = False) -> bool:
+        """Apply compression layers as needed. Returns True if anything changed."""
         current = estimate_tokens(messages)
         compressed = False
 
-        # Layer 1: snip verbose tool outputs
+        # Layer 1: snip verbose tool outputs in the view (never touches the log)
         if (force or current > self._snip_at) and self._snip_tool_outputs(messages):
             compressed = True
             current = estimate_tokens(messages)
 
-        # Layer 2: LLM-powered summarization of old turns
-        if (current > self._summarize_at or (force and len(messages) > 10)) and len(messages) > 10 and self._summarize_old(messages, llm, keep_recent=8):
-            compressed = True
-            current = estimate_tokens(messages)
+        # Layer 2: incremental fold of old messages into the rolling summary
+        if (current > self._summarize_at or force) and self._foldable(messages):
+            if self._fold(
+                messages, llm,
+                keep_recent=_KEEP_RECENT_MIN,
+                marker="compress",
+                target=int(self.usable_tokens * _FOLD_TARGET_FRACTION),
+            ):
+                compressed = True
+                current = estimate_tokens(messages)
 
-        # Layer 3: hard collapse - last resort
-        if current > self._collapse_at and len(messages) > 4:
-            self._hard_collapse(messages, llm)
+        # Layer 3: emergency fold keeping only the last few messages
+        if current > self._collapse_at and self._foldable(messages, keep_recent=2):
+            if self._fold(
+                messages, llm,
+                keep_recent=2,
+                marker="collapse",
+                target=int(self.usable_tokens * _COLLAPSE_TARGET_FRACTION),
+            ):
+                compressed = True
+                current = estimate_tokens(messages)
+
+        # Last resort: a single oversized message still over the hard limit
+        if current > max(self._collapse_at, int(self.usable_tokens * 0.95)) and self._truncate_oversized(messages):
             compressed = True
 
         return compressed
 
     @staticmethod
     def _snip_tool_outputs(messages: list[dict]) -> bool:
-        """Layer 1: Truncate tool results over 1500 chars to their first/last lines.
-
-        This mirrors Claude Code's HISTORY_SNIP which replaces old tool outputs
-        with a one-line summary to reclaim context space.
-        """
+        """Layer 1: replace verbose tool results in the view with a head/tail
+        stub pointing at the authoritative record via ``ref=#seq``."""
         changed = False
         for m in messages:
-            if m.get("role") != "tool":
+            if m.get("role") != "tool" or m.get("_snipped") or m.get("_no_snip"):
                 continue
             content = m.get("content")
             if not isinstance(content, str) or len(content) <= 1500:
@@ -115,13 +247,35 @@ class ContextManager:
             lines = content.splitlines()
             if len(lines) <= 6:
                 continue
-            # keep first 3 + last 3 lines
-            snipped = (
-                "\n".join(lines[:3])
-                + f"\n... ({len(lines)} lines, snipped to save context) ...\n"
-                + "\n".join(lines[-3:])
-            )
-            m["content"] = snipped
+            seq = m.get("_seq")
+            if isinstance(seq, int):
+                hint = (
+                    f"\n... [{len(lines)} lines, {len(content)} chars snipped; ref=#{seq} — "
+                    f"call read_history(seq={seq}, lines=...) for the full content] ...\n"
+                )
+            else:
+                hint = f"\n... ({len(lines)} lines, snipped to save context) ...\n"
+            m["content"] = "\n".join(lines[:3]) + hint + "\n".join(lines[-3:])
+            m["_snipped"] = True
+            changed = True
+        return changed
+
+    @staticmethod
+    def _truncate_oversized(messages: list[dict]) -> bool:
+        """Emergency view-only truncation of a single huge non-summary message."""
+        changed = False
+        summary_end = 2 if ContextManager.has_summary_prefix(messages) else 0
+        for m in messages[summary_end:]:
+            if m.get("_snipped") or m.get("_no_snip"):
+                continue
+            content = m.get("content")
+            if not isinstance(content, str) or len(content) <= 8000:
+                continue
+            seq = m.get("_seq")
+            ref = f"ref=#{seq} — call read_history(seq={seq})" if isinstance(seq, int) else "content omitted"
+            head, tail = content[:3000], content[-2000:]
+            m["content"] = f"{head}\n... [{len(content)} chars truncated; {ref}] ...\n{tail}"
+            m["_snipped"] = True
             changed = True
         return changed
 
@@ -138,120 +292,163 @@ class ContextManager:
             split -= 1
         return split
 
-    _SUMMARY_MARKER = "[Context compressed - conversation summary]"
-    _COLLAPSE_MARKER = "[Hard context reset]"
-    _SUMMARY_ACK = "Got it, I have the context from our earlier conversation."
-    _COLLAPSE_ACK = "Context restored. Continuing from where we left off."
+    @staticmethod
+    def _advance_split(messages: list[dict], split: int, upper: int) -> int:
+        """Move the fold boundary forward one unit without splitting a tool batch."""
+        if split >= upper:
+            return split
+        prev = messages[split - 1] if split > 0 else None
+        nxt = split + 1
+        if isinstance(prev, dict) and prev.get("role") == "assistant" and prev.get("tool_calls"):
+            while nxt < upper and messages[nxt].get("role") == "tool":
+                nxt += 1
+        while nxt < upper and messages[nxt].get("role") == "tool":
+            nxt += 1
+        return min(nxt, upper)
 
     @classmethod
-    def has_summary_prefix(cls, messages: list[dict]) -> bool:
-        if len(messages) < 2 or messages[0].get("role") != "user":
-            return False
-        content = messages[0].get("content")
-        if not isinstance(content, str):
-            return False
-        return any(
-            content.startswith(marker + "\n") and messages[1] == {"role": "assistant", "content": ack}
-            for marker, ack in ((cls._SUMMARY_MARKER, cls._SUMMARY_ACK), (cls._COLLAPSE_MARKER, cls._COLLAPSE_ACK))
-        )
+    def _last_turn_start(cls, messages: list[dict], body_start: int) -> int:
+        """Index of the last user turn (kept intact during every fold)."""
+        for index in range(len(messages) - 1, body_start - 1, -1):
+            if messages[index].get("role") == "user":
+                return index
+        return body_start
 
-    @classmethod
-    def _split_prior_summary(cls, messages: list[dict]) -> tuple[str, list[dict]]:
-        """Separate a summary this manager wrote from the turns after it.
+    def _foldable(self, messages: list[dict], keep_recent: int = _KEEP_RECENT_MIN) -> bool:
+        body_start = 2 if self.has_summary_prefix(messages) else 0
+        last_turn = self._last_turn_start(messages, body_start)
+        split = min(self._safe_split(messages, keep_recent), last_turn)
+        split = max(split, body_start)
+        return split > body_start
 
-        Re-summarizing a summary loses detail a little at a time: after a few
-        compressions an early fact is gone even though every step looked
-        reasonable. Carry the earlier summary forward verbatim and summarize
-        only the turns that arrived since.
+    def _fold(self, messages: list[dict], llm: "LLM | None", *, keep_recent: int,
+              marker: str, target: int) -> bool:
+        """Fold the oldest messages into the rolling summary and advance fold_seq.
+
+        Only messages after the previous fold are summarized; the previous
+        summary is carried forward. On LLM failure nothing changes and the
+        cursor does not advance, so the next trigger retries.
         """
-        if len(messages) >= 2 and messages[0].get("role") == "user":
-            head = raw if isinstance(raw := messages[0].get("content"), str) else ""
-            for marker in (cls._SUMMARY_MARKER, cls._COLLAPSE_MARKER):
-                if head.startswith(marker):
-                    prior = head[len(marker):].lstrip("\n")
-                    rest = messages[1:]
-                    if rest and rest[0].get("role") == "assistant":
-                        rest = rest[1:]
-                    return prior, rest
-        return "", messages
+        body_start = 2 if self.has_summary_prefix(messages) else 0
+        last_turn = self._last_turn_start(messages, body_start)
+        split = max(body_start, min(self._safe_split(messages, keep_recent), last_turn))
 
-    def _summarize_old(self, messages: list[dict], llm: LLM | None,
-                       keep_recent: int = 8) -> bool:
-        """Layer 2: Summarize old conversation, keep recent messages intact."""
-        if len(messages) <= keep_recent:
+        # shrink the tail until it fits the target budget (hysteresis)
+        while split < last_turn and estimate_tokens(messages[split:]) > target:
+            advanced = self._advance_split(messages, split, last_turn)
+            if advanced <= split:
+                break
+            split = advanced
+
+        if split <= body_start:
+            return False
+        old = messages[body_start:split]
+        if not old:
             return False
 
-        split = self._safe_split(messages, keep_recent)
-        old = messages[:split]
+        seqs = [m["_seq"] for m in old if isinstance(m.get("_seq"), int)]
+        if self.log is not None and not seqs:
+            return False  # cannot map the fold to log positions
+
+        prior = self.summary
+        if not prior:
+            # keep compatibility with a view whose summary we didn't track
+            prior = self._split_prior_summary(messages)[0]
+
+        new_summary = self._summarize_fold(prior, old, llm)
+        if new_summary is None:
+            return False
+        if not new_summary.strip():
+            new_summary = prior
+
         tail = messages[split:]
-
-        prior, fresh = self._split_prior_summary(old)
-        if prior and not fresh:
-            return False
-        summary = self._get_summary(fresh, llm)
-        if prior:
-            summary = f"{prior}\n{summary}"
+        self.summary = new_summary
+        if seqs:
+            self.fold_seq = max(self.fold_seq, max(seqs))
+        if marker == "collapse" or self.summary_marker == "collapse":
+            self.summary_marker = "collapse"
+        else:
+            self.summary_marker = "compress"
+        self._persist_context()
 
         messages.clear()
-        messages.append({
-            "role": "user",
-            "content": f"{self._SUMMARY_MARKER}\n{summary}",
-        })
-        messages.append({
-            "role": "assistant",
-            "content": self._SUMMARY_ACK,
-        })
+        messages.append({"role": "user", "content": f"{self._marker()}\n{self.summary}"})
+        messages.append({"role": "assistant", "content": self._ack()})
         messages.extend(tail)
         return True
 
-    def _hard_collapse(self, messages: list[dict], llm: LLM | None):
-        """Layer 3: Emergency compression. Keep only last 4 messages + summary."""
-        split = self._safe_split(messages, 4 if len(messages) > 4 else 2)
-        tail = messages[split:]
-        prior, fresh = self._split_prior_summary(messages[:split])
-        summary = self._get_summary(fresh, llm) if fresh else ""
-        if prior:
-            summary = f"{prior}\n{summary}" if summary else prior
+    _FOLD_SYSTEM_PROMPT = (
+        "You maintain the rolling summary of a coding-agent conversation. "
+        "The transcript is stored separately and can be queried through "
+        "read_history(seq=N), so the summary is a navigation index plus current "
+        "task state rather than a verbatim record.\n"
+        "Rules:\n"
+        "- Carry every existing fact from the PREVIOUS SUMMARY forward verbatim "
+        "unless the new messages explicitly contradict it.\n"
+        "- Summarize ONLY the new messages provided; output the complete merged summary.\n"
+        "- Preserve: file paths edited, key decisions, errors encountered, open "
+        "questions, current task state.\n"
+        "- Cite important evidence with its record number, e.g. #42.\n"
+        "- Drop verbose command output, code listings, redundant back-and-forth.\n"
+        "- Use short sections: Current task / Decisions / Files touched / Open issues."
+    )
 
-        messages.clear()
-        messages.append({
-            "role": "user",
-            "content": f"{self._COLLAPSE_MARKER}\n{summary}",
-        })
-        messages.append({
-            "role": "assistant",
-            "content": self._COLLAPSE_ACK,
-        })
-        messages.extend(tail)
+    def _flatten_records(self, messages: list[dict]) -> str:
+        parts: list[str] = []
+        total = 0
+        omitted = 0
+        for m in messages:
+            role = m.get("role", "?")
+            seq = m.get("_seq")
+            ref = f"#{seq} " if isinstance(seq, int) else ""
+            content = m.get("content")
+            text = content if isinstance(content, str) else ""
+            if role == "tool":
+                text = text[:400]
+            else:
+                text = text[:_FLATTEN_MSG_CHARS]
+            calls = m.get("tool_calls")
+            if calls:
+                names = []
+                for call in calls:
+                    if isinstance(call, dict):
+                        name = (call.get("function") or {}).get("name")
+                        if name:
+                            names.append(name)
+                if names:
+                    text = (text + f" [called tools: {', '.join(names)}]").strip()
+            line = f"[{ref}{role}] {text}"
+            if total + len(line) > _FLATTEN_TOTAL_CHARS:
+                omitted += 1
+                continue
+            parts.append(line)
+            total += len(line)
+        if omitted:
+            parts.append(f"... ({omitted} earlier messages omitted; read them via read_history) ...")
+        return "\n".join(parts)
 
-    def _get_summary(self, messages: list[dict], llm: LLM | None) -> str:
-        """Generate summary via LLM or fallback to extraction."""
-        flat = self._flatten(messages)
-
-        if llm:
-            try:
-                resp = llm.chat(
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "Compress this conversation into a brief summary. "
-                                "Preserve: file paths edited, key decisions made, "
-                                "errors encountered, current task state. "
-                                "Drop: verbose command output, code listings, "
-                                "redundant back-and-forth."
-                            ),
-                        },
-                        {"role": "user", "content": flat[:15000]},
-                    ],
-                )
-                return resp.content
-            except Exception:  # noqa: BLE001, S110
-                # summarization is best-effort; fall back to extraction below
-                pass
-
-        # fallback: extract key lines
-        return self._extract_key_info(messages)
+    def _summarize_fold(self, prior: str, old: list[dict], llm: "LLM | None") -> str | None:
+        flat = self._flatten_records(old)
+        if llm is None:
+            extracted = self._extract_key_info(old)
+            return f"{prior}\n{extracted}".strip() if prior else extracted
+        try:
+            resp = llm.chat(messages=[
+                {"role": "system", "content": self._FOLD_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"PREVIOUS SUMMARY:\n{prior or '(none)'}\n\n"
+                        f"NEW MESSAGES TO MERGE:\n{flat}"
+                    ),
+                },
+            ])
+        except Exception:  # noqa: BLE001
+            return None  # best-effort: keep the old summary, retry next trigger
+        content = getattr(resp, "content", None)
+        if not isinstance(content, str) or not content.strip():
+            return None
+        return content.strip()
 
     @staticmethod
     def _flatten(messages: list[dict]) -> str:
@@ -272,10 +469,8 @@ class ContextManager:
         for m in messages:
             if not isinstance(text := m.get("content"), str) or not text:
                 continue
-            # extract file paths
             for match in re.finditer(r'[\w./\-]+\.\w{1,5}', text):
                 files_seen.add(match.group())
-            # extract error lines
             for line in text.splitlines():
                 if "error" in line.lower():
                     errors.append(line.strip()[:150])

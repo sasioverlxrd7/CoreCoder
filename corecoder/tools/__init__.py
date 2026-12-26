@@ -5,6 +5,7 @@ from .bash import BashTool
 from .edit import EditFileTool
 from .glob_tool import GlobTool
 from .grep import GrepTool
+from .history import ReadHistoryTool
 from .read import ReadFileTool
 from .todo import TodoWriteTool
 from .write import WriteFileTool
@@ -18,5 +19,6 @@ ALL_TOOLS = [
     GrepTool(),
     TodoWriteTool(),
     AgentTool(),
+    ReadHistoryTool(),
 ]
 

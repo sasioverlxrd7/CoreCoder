@@ -39,11 +39,13 @@ from .session import (
     common_message_prefix,
     delete_session,
     dialogue_markdown,
+    ensure_session_log,
     export_all_sessions,
     file_activity,
     fork_session,
     latest_session_id,
     list_sessions,
+    new_session_id,
     read_session,
     reset_usage,
     restore_all_sessions,
@@ -58,6 +60,7 @@ from .session import (
     usage_by_project,
     usage_snapshot,
 )
+from .session_log import SessionLog
 from .tools import ALL_TOOLS
 
 console = Console()
@@ -497,9 +500,84 @@ def _show_context(usage: dict, context: ContextManager | None = None):
         console.print(f"Structured message bodies not estimated: {usage['unestimated_content_messages']}")
     if context is not None:
         trim_at, summarize_at, collapse_at = context.compaction_thresholds
+        if context.overhead_tokens:
+            console.print(
+                f"Fixed overhead: {context.overhead_tokens:,} tokens "
+                f"(system + tools + memory + output reserve); usable window: {context.usable_tokens:,}"
+            )
         console.print("Compaction thresholds:")
         console.print(f"  Tool trim > {trim_at:,}\n  Summary > {summarize_at:,}\n  Hard collapse > {collapse_at:,}")
+        if context.fold_seq:
+            console.print(f"  Folded up to transcript seq #{context.fold_seq}")
     console.print("Message buffer estimate, not provider usage.", style="dim")
+
+
+def _show_memory(agent: Agent):
+    config = getattr(agent, "memory_config", None)
+    store = getattr(agent, "memory_store", None)
+    if config is None or not config.enabled or store is None:
+        console.print("Long-term memory is disabled.", style="dim")
+        return
+    path = store.path
+    text = getattr(agent, "_memory_text", "") or ""
+    entries = store.entries()
+    console.print(f"Long-term memory: [cyan]{path}[/cyan] ({len(entries)} entries, {len(text.encode('utf-8'))} bytes)")
+    if text.strip():
+        console.print(Markdown(text))
+    else:
+        console.print("[dim]No memories recorded yet. Use /dream to consolidate this session.[/dim]")
+    console.print("[dim]Snapshot above is what the agent currently has injected; edits apply next turn.[/dim]")
+
+
+def _run_dream_command(agent: Agent, arg: str):
+    from .dream import maybe_dream
+
+    parts = arg.split()
+    dry_run = "--dry-run" in parts
+    unknown = [p for p in parts if p not in ("--dry-run", "--force")]
+    if unknown:
+        console.print("[yellow]Usage: /dream [--dry-run] [--force][/yellow]")
+        return
+    # a manual /dream always runs now and resets the interval timer on success
+    report = maybe_dream(agent, force=True, dry_run=dry_run)
+    if report.skipped:
+        console.print(f"[dim]Dream skipped: {report.skipped}[/dim]")
+        return
+    for applied in report.applied:
+        op = applied.get("op", "?")
+        marker = {"add": "+", "update": "~", "delete": "-"}.get(op, "*")
+        target = applied.get("id") or ""
+        text = applied.get("text") or applied.get("reason") or ""
+        prefix = "[dim](dry run)[/dim] " if dry_run else ""
+        console.print(f"  {prefix}[green]{marker}[/green] {op} {target}: {text}", markup=True)
+    for op, reason in report.rejected:
+        console.print(f"  [yellow]rejected[/yellow] {op.get('op') if isinstance(op, dict) else op}: {reason}", markup=False)
+    for error in report.errors:
+        console.print(f"  [red]error[/red] {error}", markup=False)
+    if report.chunks:
+        mode = "dry run, nothing saved" if dry_run else "saved"
+        console.print(
+            f"Dream: {len(report.applied)} applied, {len(report.rejected)} rejected "
+            f"from {report.chunks} chunk(s) ({mode})."
+        )
+    elif report.errors:
+        console.print("Dream failed; cursors were left unchanged so it will retry.")
+    else:
+        console.print("[dim]Dream: nothing worth remembering.[/dim]")
+
+
+def _maybe_auto_dream(agent: Agent):
+    """Lazy dream check at the end of a completed turn; never breaks the REPL."""
+    try:
+        from .dream import maybe_dream
+
+        report = maybe_dream(agent)
+        if report.applied:
+            console.print(f"\n[dim]memory: learned {len(report.applied)} entry(ies) from this session.[/dim]")
+        elif report.errors:
+            console.print(f"\n[dim]memory: dream failed ({report.errors[0]})[/dim]")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _require_saved_session(session_id: str) -> SavedSession:
@@ -977,6 +1055,10 @@ def main():
         else:
             err_console.print(f"Sandbox: {policy.name} ({sandbox.backend})", style="dim", markup=False)
 
+    session_sid = saved.session_id if saved is not None else new_session_id()
+    if saved is not None:
+        ensure_session_log(saved)  # legacy sessions get a jsonl transcript on resume
+    session_log = SessionLog(session_sid)
     try:
         agent = Agent(
             llm=llm,
@@ -986,6 +1068,8 @@ def main():
             hooks=load_hooks(),
             project_instructions=project_instructions,
             sandbox=sandbox,
+            session_log=session_log,
+            memory_config=config.memory,
         )
     except Exception as exc:
         if json_output:
@@ -997,7 +1081,6 @@ def main():
         raise
 
     if saved is not None:
-        agent.messages = saved.messages
         resume_line = f"Resumed session: {saved.session_id} (model: {config.model})"
         if json_output:
             err_console.print(resume_line, markup=False)
@@ -1182,6 +1265,7 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
             continue
         if user_input == "/reset":
             agent.reset()
+            agent.attach_session(new_session_id())  # fresh transcript; old log stays as history
             reset_usage(agent.llm)
             session_id = None
             agent.session_id = None
@@ -1214,6 +1298,12 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
         if user_input == "/context":
             _show_context(context_usage(agent.messages), agent.context)
             continue
+        if user_input == "/memory":
+            _show_memory(agent)
+            continue
+        if user_input == "/dream" or user_input.startswith("/dream "):
+            _run_dream_command(agent, user_input[len("/dream"):].strip())
+            continue
         if user_input == "/model" or user_input.startswith("/model "):
             new_model = user_input[7:].strip() if user_input.startswith("/model ") else ""
             if new_model:
@@ -1234,6 +1324,9 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
                 console.print(f"[dim]Nothing to compress ({before} tokens, {len(agent.messages)} messages)[/dim]")
             continue
         if user_input == "/save":
+            # save under the id the live transcript log already uses, so the
+            # metadata and the log can never drift apart
+            session_id = session_id or getattr(agent, "session_id", None) or agent.session_log.session_id
             session_id = save_session(
                 agent.messages,
                 config.model,
@@ -1350,6 +1443,7 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
                 console.print(Markdown(response))
             if getattr(agent, "last_finish_reason", None) == "length":
                 console.print("[yellow]The reply hit the max_tokens limit and is incomplete.[/yellow]")
+            _maybe_auto_dream(agent)
         except KeyboardInterrupt:
             console.print("\n[yellow]Interrupted.[/yellow]")
         except Exception as e:  # noqa: BLE001
@@ -1438,6 +1532,8 @@ def _show_help():
         "  /tokens        Show token usage\n"
         "  /context       Show the current context estimate and compaction thresholds\n"
         "  /compact       Compress conversation context\n"
+        "  /memory        Show the long-term memory injected into this session\n"
+        "  /dream         Consolidate new transcript into memory; --dry-run previews\n"
         "  /diff          Show files modified this session\n"
         "  /export [FILE] Export the dialogue as Markdown (stdout without FILE)\n"
         "  /checkpoints   List pending undo checkpoints newest first\n"
