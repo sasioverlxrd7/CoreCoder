@@ -8,6 +8,8 @@ from .base import Tool
 
 class GrepTool(Tool):
     name = "grep"
+    mutating = False
+    retry_safe = True
     description = (
         "Search file contents with regex. "
         "Returns matching lines with file path and line number."

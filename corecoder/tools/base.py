@@ -9,11 +9,21 @@ FILE_MUTATION_LOCK = threading.Lock()
 
 
 class Tool(ABC):
-    """Minimal tool interface. Subclass this to add new capabilities."""
+    """Minimal tool interface. Subclass this to add new capabilities.
+
+    Recovery metadata (safe defaults: never auto-retry an unknown effect):
+      mutating    - the tool can change state outside the transcript
+      retry_safe  - re-running is harmless (read-only tools, todo_write's
+                    whole-list overwrite)
+      reversible  - a file edit that the effect-hash protocol can classify
+    """
 
     name: str
     description: str
     parameters: dict  # JSON Schema for the function args
+    mutating: bool = True
+    retry_safe: bool = False
+    reversible: bool = False
 
     @abstractmethod
     def execute(self, **kwargs) -> str:

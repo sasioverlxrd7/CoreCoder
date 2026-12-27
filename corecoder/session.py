@@ -194,11 +194,12 @@ def _write_session(
     pinned_at: str | None = None, preserve_pinned: bool = True,
     title: str | None = None, preserve_title: bool = True,
     usage: SessionUsage | None = None, preserve_usage: bool = True,
+    lineage: dict | None = None,
 ) -> str:
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     path = SESSIONS_DIR.resolve() / f"{session_id}.json" if create_only else _session_path(session_id)
     existing: dict = {}
-    if not create_only and (preserve_pinned or preserve_title or (preserve_usage and usage is None)):
+    if not create_only and (preserve_pinned or preserve_title or (preserve_usage and usage is None) or lineage is None):
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -215,6 +216,12 @@ def _write_session(
                 title = None
         if preserve_usage and usage is None:
             usage = _parse_usage(existing.get("usage"))
+        if lineage is None:
+            lineage = {
+                key: existing[key]
+                for key in ("parent_session", "parent_seq", "branched_at", "branch_name")
+                if key in existing
+            } or None
     # The transcript lives in the append-only <id>.jsonl log; session.json is
     # metadata only. If no log exists yet (API/fork/legacy callers passing
     # messages directly), seed one so the session stays resumable.
@@ -238,6 +245,10 @@ def _write_session(
         data["title"] = title
     if usage is not None:
         data["usage"] = _serialize_usage(usage)
+    if lineage:
+        for key in ("parent_session", "parent_seq", "branched_at", "branch_name"):
+            if lineage.get(key) is not None:
+                data[key] = lineage[key]
 
     payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
     _publish_session_bytes(path, payload, create_only=create_only)
@@ -298,6 +309,10 @@ class SavedSession:
     pinned_at: str | None = None
     title: str | None = None
     usage: SessionUsage | None = None
+    parent_session: str | None = None
+    parent_seq: int | None = None
+    branched_at: str | None = None
+    branch_name: str | None = None
 
     def retained_turn_starts(self) -> list[int]:
         start = 2 if ContextManager.has_summary_prefix(self.messages) else 0
@@ -325,10 +340,91 @@ class SavedSession:
         return data
 
 
+def fork_at(
+    parent_session_id: str, seq: int, *, branch_name: str | None = None,
+    model: str | None = None, cwd: str | None = None,
+    parent_log=None,
+) -> str:
+    """Create a new session from the parent log prefix ``seq`` (seqs kept)."""
+    from . import checkpoints
+    from .session_log import EVENT, SessionLog
+    from .session_memory import SessionMemoryStore
+
+    parent_id = _normalize_session_id(parent_session_id)
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+        raise ValueError("seq must be a positive integer")
+    if parent_log is None:
+        parent_log = SessionLog(parent_id)
+    if not parent_log.exists() and parent_log.path is None:
+        pass  # in-memory (ephemeral) parent log is still a valid source
+    elif not parent_log.exists():
+        raise ValueError("Session transcript log is missing")
+    records = parent_log.records()
+    if not records:
+        raise ValueError("Session transcript log is empty")
+    if seq > parent_log.last_seq:
+        raise ValueError(f"seq {seq} is beyond the end of the session log (#{parent_log.last_seq})")
+    try:
+        parent = read_session(parent_id)
+    except (OSError, ValueError):
+        parent = None
+    if model is None:
+        model = parent.model if parent is not None else "unknown"
+    if cwd is None and parent is not None:
+        cwd = parent.cwd
+
+    prefix = [r for r in records if r["seq"] <= seq]
+    branch_id = _new_session_id()
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    payload = "".join(
+        json.dumps(record, ensure_ascii=False) + "\n" for record in prefix
+    ).encode("utf-8")
+    _publish_session_bytes(_log_path(branch_id), payload, create_only=True)
+
+    branched_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    child_log = SessionLog(branch_id)
+    child_log.append({
+        "kind": EVENT, "event": "branch",
+        "parent_session": parent_id, "parent_seq": seq,
+        "branched_at": branched_at, "branch_name": branch_name,
+    })
+    lineage = {
+        "parent_session": parent_id,
+        "parent_seq": seq,
+        "branched_at": branched_at,
+        "branch_name": branch_name,
+    }
+    _write_session([], model, branch_id, create_only=True, cwd=cwd, lineage=lineage)
+    try:
+        SessionMemoryStore(parent_id).copy_filtered_to(branch_id, seq)
+    except OSError:
+        pass
+    try:
+        checkpoints.copy_prefix_entries(parent_id, branch_id, seq)
+    except OSError:
+        pass
+    return branch_id
+
+
 def fork_session(saved: SavedSession, before_turn: int) -> str:
+    """Legacy CLI wrapper: fork before a retained user turn."""
     starts = saved.retained_turn_starts()
     if not 1 <= before_turn <= len(starts):
         raise ValueError(f"Turn {before_turn} is out of range. Retained turns: {len(starts)}.")
+    from .session_log import SessionLog
+
+    log = SessionLog(saved.session_id)
+    if not log.exists():
+        ensure_session_log(saved)
+        log = SessionLog(saved.session_id)
+    user_records = [
+        r for r in log.records()
+        if r.get("kind") == "chat" and r.get("role") == "user"
+    ]
+    if len(user_records) >= before_turn:
+        seq = max(1, user_records[before_turn - 1]["seq"] - 1)
+        return fork_at(saved.session_id, seq, model=saved.model, cwd=saved.cwd)
+    # fallback for an unreadable log: preserve the old message-prefix behavior
     prefix = saved.messages[:starts[before_turn - 1]]
     return _write_session(prefix, saved.model, _new_session_id(), create_only=True, cwd=saved.cwd)
 
@@ -336,9 +432,11 @@ def fork_session(saved: SavedSession, before_turn: int) -> str:
 def delete_session(saved: SavedSession) -> None:
     """Remove the archive for a validated session record."""
     from .session_log import SessionLog
+    from .session_memory import SessionMemoryStore
 
     _session_path(saved.session_id).unlink()
     SessionLog(saved.session_id).unlink()
+    SessionMemoryStore.forget(saved.session_id)
 
 
 def common_message_prefix(left: list[dict], right: list[dict]) -> int:
@@ -574,12 +672,20 @@ def _parse_session_data(session_id: str, data: object, *, log_path: Path | None 
     usage = _parse_usage(data.get("usage"))
     if usage is not None and not usage.models and usage.total_tokens:
         usage = SessionUsage(usage.prompt_tokens, usage.completion_tokens, {model: (usage.prompt_tokens, usage.completion_tokens)})
+    parent_session = data.get("parent_session")
+    parent_seq = data.get("parent_seq")
+    branched_at = data.get("branched_at")
+    branch_name = data.get("branch_name")
     return SavedSession(
         session_id, model, saved_at if isinstance(saved_at, str) and saved_at else "?", messages,
         cwd if isinstance(cwd, str) else None,
         pinned_at if isinstance(pinned_at, str) and pinned_at else None,
         title,
         usage,
+        parent_session if isinstance(parent_session, str) and parent_session else None,
+        parent_seq if _nonneg_int(parent_seq) else None,
+        branched_at if isinstance(branched_at, str) and branched_at else None,
+        branch_name if isinstance(branch_name, str) and branch_name else None,
     )
 
 
@@ -649,6 +755,12 @@ def list_sessions(
         record = {"id": f.stem}
         if saved.title is not None:
             record["title"] = saved.title
+        if saved.parent_session is not None:
+            record["parent_session"] = saved.parent_session
+        if saved.parent_seq is not None:
+            record["parent_seq"] = saved.parent_seq
+        if saved.branch_name is not None:
+            record["branch_name"] = saved.branch_name
         record.update({
             "model": saved.model,
             "saved_at": saved.saved_at,

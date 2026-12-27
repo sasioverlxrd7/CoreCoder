@@ -18,6 +18,7 @@ import difflib
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".tox", "dist", "build"}
@@ -69,13 +70,30 @@ def op_read(args: dict, cwd: str) -> dict:
 
 # ---- write_file ------------------------------------------------------------
 
+def _atomic_write_bytes(p: Path, data: bytes) -> None:
+    """Write via temp file + fsync + rename so a crash never leaves a torn file."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, p)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def op_write(args: dict, cwd: str) -> dict:
     file_path = str(args["file_path"])
     content = str(args["content"])
     try:
         p = _resolve(file_path, cwd)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        _atomic_write_bytes(p, content.encode("utf-8"))
         n_lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
         return _ok(f"Wrote {n_lines} lines to {file_path}")
     except Exception as e:  # noqa: BLE001
@@ -83,6 +101,50 @@ def op_write(args: dict, cwd: str) -> dict:
 
 
 # ---- edit_file -------------------------------------------------------------
+
+def compute_edit_bytes(
+    raw: bytes, old_string: str, new_string: str, *, display_path: str, diff_path: str,
+) -> tuple[bytes | None, str, str | None]:
+    """Pure search-and-replace.
+
+    Returns ``(new_bytes, diff, error)``. Shared by the sandboxed op and by the
+    trusted runtime, which computes the intended target hash *before* the tool
+    runs so an interrupted write can be classified from the file on disk.
+    """
+    try:
+        raw_text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "", f"Error: {display_path} is not a UTF-8 text file (edit_file only edits text files)"
+    # match on LF text, as read_file shows it, then write back the
+    # file's most common line ending instead of the platform's
+    crlf = raw_text.count("\r\n")
+    counts = {"\n": raw_text.count("\n") - crlf, "\r\n": crlf, "\r": raw_text.count("\r") - crlf}
+    eol = max(counts, key=counts.get) if any(counts.values()) else os.linesep
+    content = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    old_norm = old_string.replace("\r\n", "\n")
+    new_norm = new_string.replace("\r\n", "\n")
+    occurrences = content.count(old_norm)
+
+    if occurrences == 0:
+        preview = content[:500] + ("..." if len(content) > 500 else "")
+        return None, "", (
+            f"Error: old_string not found in {display_path}.\n"
+            f"File starts with:\n{preview}"
+        )
+    if occurrences > 1:
+        return None, "", (
+            f"Error: old_string appears {occurrences} times in {display_path}. "
+            f"Include more surrounding lines to make it unique."
+        )
+
+    new_content = content.replace(old_norm, new_norm, 1)
+    if "\n" in old_norm + new_norm:
+        out = new_content.replace("\n", eol)
+    else:  # one-line edit: every other byte stays as it was
+        out = raw_text.replace(old_norm, new_norm, 1)
+    diff = _unified_diff(content, new_content, diff_path)
+    return out.encode("utf-8"), diff, None
+
 
 def op_edit(args: dict, cwd: str) -> dict:
     file_path = str(args["file_path"])
@@ -92,45 +154,17 @@ def op_edit(args: dict, cwd: str) -> dict:
         p = _resolve(file_path, cwd)
         if not p.exists():
             return _err(f"Error: {file_path} not found")
-
         try:
-            # newline="" reads the file's own line endings, untranslated
-            with p.open(encoding="utf-8", newline="") as f:
-                raw = f.read()
-        except UnicodeDecodeError:
-            return _err(f"Error: {file_path} is not a UTF-8 text file (edit_file only edits text files)")
-        # match on LF text, as read_file shows it, then write back the
-        # file's most common line ending instead of the platform's
-        crlf = raw.count("\r\n")
-        counts = {"\n": raw.count("\n") - crlf, "\r\n": crlf, "\r": raw.count("\r") - crlf}
-        eol = max(counts, key=counts.get) if any(counts.values()) else os.linesep
-        content = raw.replace("\r\n", "\n").replace("\r", "\n")
-        old_string = old_string.replace("\r\n", "\n")
-        new_string = new_string.replace("\r\n", "\n")
-        occurrences = content.count(old_string)
-
-        if occurrences == 0:
-            preview = content[:500] + ("..." if len(content) > 500 else "")
-            return _err(
-                f"Error: old_string not found in {file_path}.\n"
-                f"File starts with:\n{preview}"
-            )
-        if occurrences > 1:
-            return _err(
-                f"Error: old_string appears {occurrences} times in {file_path}. "
-                f"Include more surrounding lines to make it unique."
-            )
-
-        new_content = content.replace(old_string, new_string, 1)
-        if "\n" in old_string + new_string:
-            out = new_content.replace("\n", eol)
-        else:  # one-line edit: every other byte stays as it was
-            out = raw.replace(old_string, new_string, 1)
-        with p.open("w", encoding="utf-8", newline="") as f:
-            f.write(out)
-
-        diff = _unified_diff(content, new_content, str(p))
-        after_b64 = base64.b64encode(out.encode("utf-8")).decode("ascii")
+            raw = p.read_bytes()
+        except OSError as e:
+            return _err(f"Error: {e}")
+        new_bytes, diff, error = compute_edit_bytes(
+            raw, old_string, new_string, display_path=file_path, diff_path=str(p),
+        )
+        if error is not None or new_bytes is None:
+            return _err(error or f"Error: could not edit {file_path}")
+        _atomic_write_bytes(p, new_bytes)
+        after_b64 = base64.b64encode(new_bytes).decode("ascii")
         return _ok(f"Edited {file_path}\n{diff}", path=str(p), after=after_b64)
     except Exception as e:  # noqa: BLE001
         return _err(f"Error: {e}")

@@ -35,6 +35,8 @@ def _default_max_chars() -> int:
 
 class ReadHistoryTool(Tool):
     name = "read_history"
+    mutating = False
+    retry_safe = True
     description = (
         "Read the authoritative full transcript of this session. Compressed context "
         "keeps references like ref=#42 for snipped tool outputs and summarized turns; "

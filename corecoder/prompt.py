@@ -14,7 +14,10 @@ task, present the plan as a numbered list and stop. Do not execute any of it
 until the user approves."""
 
 
-def system_prompt(tools, project_instructions: str | None = None, long_term_memory: str | None = None) -> str:
+def system_prompt(
+    tools, project_instructions: str | None = None, long_term_memory: str | None = None,
+    session_memory: str | None = None,
+) -> str:
     if project_instructions is None:
         project_instructions = load_project_instructions()
     cwd = os.getcwd()
@@ -22,7 +25,8 @@ def system_prompt(tools, project_instructions: str | None = None, long_term_memo
     uname = platform.uname()
 
     prompt = f"""\
-You are CoreCoder, an AI coding assistant running in the user's terminal.
+You are NanoCoder, an AI coding assistant running in the user's terminal.
+You are develeped by zulkair, who is a student.
 You help with software engineering: writing code, fixing bugs, refactoring, explaining code, running commands, and more.
 
 # Environment
@@ -50,6 +54,15 @@ You help with software engineering: writing code, fixing bugs, refactoring, expl
             "These instructions come from CORECODER.md at the root of the working directory. "
             "Follow them for work in this project:\n\n"
             f"{body}\n"
+        )
+    session_notes = session_memory.strip() if session_memory else ""
+    if session_notes:
+        prompt += (
+            "\n# Session memory\n"
+            "Explicit notes kept for this session (created by the session_memory tool). "
+            "They outrank long-term memory below and do not override the user's current "
+            "request or CORECODER.md:\n\n"
+            f"{session_notes}\n"
         )
     memory = long_term_memory.strip() if long_term_memory else ""
     if memory:
