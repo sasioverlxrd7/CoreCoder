@@ -11,10 +11,20 @@ deleted. Everything the model sees is a *view* derived from this log:
 * A future checkpoint is just a named seq bookmark.
 
 Record kinds:
+  meta      - first record of a fresh log, carrying ``schema_version``
   chat      - ordinary conversation messages (user / assistant / tool)
   internal  - tool results produced by read_history; visible in the view but
               filtered out of dream input so lookups don't pollute memory
-  state     - derived-state snapshots (fold cursor, summary, dream cursor)
+  event     - control events (step_start, tool_start, step_end, turn_end,
+              branch); never shown to the model or consumed by dream
+  mark      - named checkpoint/bookmark (name, note, turn, step)
+  state     - derived-state snapshots (fold cursor, summary, dream cursor,
+              runtime state)
+  subagent  - sub-agent conversation records kept out of the parent's view
+
+Every ordinary record carries integer ``turn`` and ``step`` fields so the log
+can be projected into turns (a user request/answer) and steps (one model call
+plus the tools it triggered).
 """
 
 from __future__ import annotations
@@ -24,14 +34,21 @@ import threading
 import time
 from pathlib import Path
 
+SCHEMA_VERSION = 2
+
+META = "meta"
 CHAT = "chat"
 INTERNAL = "internal"
 SUBAGENT = "subagent"
 STATE = "state"
+EVENT = "event"
+MARK = "mark"
 # subagent records live in the same log for audit but are kept out of the
 # parent's view, otherwise a child's turns would interleave between a parent
 # assistant tool_call and its tool result and break API pairing
 _VIEW_KINDS = (CHAT, INTERNAL)
+_DIGEST_KINDS = (CHAT, INTERNAL, SUBAGENT)
+_STATE_SECTIONS = ("context", "memory", "runtime")
 
 
 def _sessions_dir() -> Path:
@@ -181,11 +198,24 @@ class SessionLog:
     def append(self, record: dict) -> int:
         """Append one record, assigning its seq. Returns the seq."""
         with self._lock:
+            if not self._records:
+                # a fresh log always opens with a schema marker; legacy logs
+                # loaded from disk keep their original shape (append-only)
+                meta = {
+                    "kind": META,
+                    "schema_version": SCHEMA_VERSION,
+                    "seq": self._next_seq,
+                    "ts": time.time(),
+                }
+                self._write_line(meta)
+                self._records.append(meta)
+                self._by_seq[meta["seq"]] = meta
+                self._next_seq += 1
             stored = {k: v for k, v in record.items() if not str(k).startswith("_")}
             stored["seq"] = self._next_seq
             stored.setdefault("ts", time.time())
             stored.setdefault("kind", CHAT)
-            if stored["kind"] != STATE and not stored.get("digest"):
+            if stored["kind"] in _DIGEST_KINDS and not stored.get("digest"):
                 stored["digest"] = build_digest(stored, stored["seq"])
             self._write_line(stored)
             self._records.append(stored)
@@ -193,12 +223,17 @@ class SessionLog:
             self._next_seq += 1
             return stored["seq"]
 
-    def append_state(self, *, context: dict | None = None, memory: dict | None = None) -> int:
+    def append_state(
+        self, *, context: dict | None = None, memory: dict | None = None,
+        runtime: dict | None = None,
+    ) -> int:
         record: dict = {"kind": STATE}
         if context is not None:
             record["context"] = context
         if memory is not None:
             record["memory"] = memory
+        if runtime is not None:
+            record["runtime"] = runtime
         return self.append(record)
 
     def seed_from_messages(self, messages: list[dict]) -> None:
@@ -243,7 +278,7 @@ class SessionLog:
         """Answer dangling tool calls in the log so a resumed view is API-valid."""
         with self._lock:
             answered: set[str] = set()
-            pending: list[tuple[str, str]] = []
+            pending: list[tuple[str, str, object, object]] = []
             for record in self._records:
                 if record.get("kind") != CHAT:
                     continue
@@ -256,11 +291,14 @@ class SessionLog:
                         call_id = call.get("id")
                         if isinstance(call_id, str) and call_id:
                             name = (call.get("function") or {}).get("name")
-                            pending.append((call_id, name if isinstance(name, str) else ""))
+                            pending.append((
+                                call_id, name if isinstance(name, str) else "",
+                                record.get("turn"), record.get("step"),
+                            ))
                 elif role == "tool" and isinstance(record.get("tool_call_id"), str):
                     answered.add(record["tool_call_id"])
             added = 0
-            for call_id, name in pending:
+            for call_id, name, turn, step in pending:
                 if call_id in answered:
                     continue
                 record: dict = {
@@ -268,9 +306,15 @@ class SessionLog:
                     "role": "tool",
                     "tool_call_id": call_id,
                     "content": "[interrupted]",
+                    "status": "interrupted",
+                    "duration_ms": 0,
                 }
                 if name:
                     record["tool_name"] = name
+                if isinstance(turn, int) and not isinstance(turn, bool):
+                    record["turn"] = turn
+                if isinstance(step, int) and not isinstance(step, bool):
+                    record["step"] = step
                 self.append(record)
                 added += 1
             return added
@@ -281,9 +325,19 @@ class SessionLog:
     def last_seq(self) -> int:
         return self._records[-1]["seq"] if self._records else 0
 
-    def records(self) -> list[dict]:
+    def records(
+        self, *, kind: str | None = None, turn: int | None = None, step: int | None = None,
+    ) -> list[dict]:
+        """All records, optionally filtered by kind / turn / step."""
         with self._lock:
-            return list(self._records)
+            result = list(self._records)
+        if kind is not None:
+            result = [r for r in result if r.get("kind") == kind]
+        if turn is not None:
+            result = [r for r in result if r.get("turn") == turn]
+        if step is not None:
+            result = [r for r in result if r.get("step") == step]
+        return result
 
     def get(self, seq: int) -> dict | None:
         with self._lock:
@@ -303,15 +357,115 @@ class SessionLog:
                 if r["seq"] > cursor and (kinds is None or r.get("kind") in kinds)
             ]
 
-    def state(self) -> dict:
-        """Merge every state snapshot; later snapshots win per field."""
-        merged: dict = {"context": {}, "memory": {}}
+    # -- turn / step projections -----------------------------------------
+
+    @staticmethod
+    def _main_record(record: dict) -> bool:
+        return record.get("kind") not in (META, STATE, SUBAGENT)
+
+    def turns(self) -> list[dict]:
+        """Project the log into turns (one user request + the agent loop)."""
+        info: dict[int, dict] = {}
+        with self._lock:
+            records = list(self._records)
+        for record in records:
+            if not self._main_record(record):
+                continue
+            turn = record.get("turn")
+            if not isinstance(turn, int) or isinstance(turn, bool):
+                continue
+            kind = record.get("kind")
+            # marks are bookmarks, not evidence that a turn happened
+            if kind == MARK:
+                continue
+            entry = info.get(turn)
+            if entry is None:
+                entry = {
+                    "turn": turn,
+                    "start_seq": record["seq"],
+                    "end_seq": record["seq"],
+                    "status": "open",
+                    "steps": 0,
+                }
+                info[turn] = entry
+            entry["end_seq"] = record["seq"]
+            if kind == EVENT and record.get("event") == "step_start":
+                step = record.get("step")
+                if isinstance(step, int):
+                    entry["steps"] = max(entry["steps"], step)
+            if kind == EVENT and record.get("event") == "turn_end":
+                entry["status"] = record.get("status") or "completed"
+        return [info[key] for key in sorted(info)]
+
+    def steps(self, turn: int) -> list[dict]:
+        """Project one turn into steps (one model call + its tool calls)."""
+        info: dict[int, dict] = {}
+        with self._lock:
+            records = list(self._records)
+        for record in records:
+            if not self._main_record(record) or record.get("turn") != turn:
+                continue
+            step = record.get("step")
+            if not isinstance(step, int) or isinstance(step, bool) or step <= 0:
+                continue
+            entry = info.get(step)
+            if entry is None:
+                entry = {
+                    "turn": turn, "step": step, "start_seq": record["seq"],
+                    "end_seq": record["seq"], "status": "open", "model": None,
+                }
+                info[step] = entry
+            entry["end_seq"] = record["seq"]
+            if record.get("kind") == EVENT and record.get("event") == "step_start":
+                entry["model"] = record.get("model")
+            if record.get("kind") == EVENT and record.get("event") == "step_end":
+                entry["status"] = record.get("status") or "completed"
+        return [info[key] for key in sorted(info)]
+
+    def records_in(self, turn: int, step: int | None = None) -> list[dict]:
+        """Records belonging to one turn (optionally one step), in log order."""
+        with self._lock:
+            records = list(self._records)
+        return [
+            r for r in records
+            if self._main_record(r) and r.get("turn") == turn
+            and (step is None or r.get("step") == step)
+        ]
+
+    def marks(self) -> list[dict]:
+        """Named bookmarks in seq order."""
+        with self._lock:
+            return [
+                r for r in self._records
+                if r.get("kind") == MARK
+            ]
+
+    def next_turn(self) -> int:
+        """Next turn number (marks alone do not consume a turn number)."""
+        highest = 0
         with self._lock:
             for record in self._records:
-                if record.get("kind") != STATE:
+                if not self._main_record(record) or record.get("kind") == MARK:
                     continue
-                for section in ("context", "memory"):
-                    value = record.get(section)
-                    if isinstance(value, dict):
-                        merged[section].update(value)
+                turn = record.get("turn")
+                if isinstance(turn, int) and not isinstance(turn, bool):
+                    highest = max(highest, turn)
+        return highest + 1
+
+    def state(self) -> dict:
+        """Merge every state snapshot; later snapshots win per field."""
+        return self.state_at(self.last_seq)
+
+    def state_at(self, seq: int) -> dict:
+        """Merge state snapshots with record seq <= seq."""
+        merged: dict = {section: {} for section in _STATE_SECTIONS}
+        with self._lock:
+            records = list(self._records)
+        for record in records:
+            if record["seq"] > seq or record.get("kind") != STATE:
+                continue
+            for section in _STATE_SECTIONS:
+                value = record.get(section)
+                if isinstance(value, dict):
+                    merged[section].update(value)
         return merged

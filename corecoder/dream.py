@@ -23,7 +23,8 @@ from pathlib import Path
 
 from .context import _approx_tokens
 from .memory import MemoryConfig, MemoryStore
-from .session_log import CHAT, SessionLog, build_digest
+from .session_log import CHAT, EVENT, SessionLog, build_digest
+from .session_memory import SessionMemoryStore
 
 CHUNK_TOKEN_BUDGET = 30_000
 MAX_CHUNKS_PER_RUN = 8
@@ -124,9 +125,27 @@ def _delta_for_log(log: SessionLog) -> dict | None:
     memory_state = log.state().get("memory", {})
     cursor = memory_state.get("dream_seq")
     cursor = cursor if isinstance(cursor, int) and cursor >= 0 else 0
+    all_records = log.records()
+    turn_ends = [
+        record for record in all_records
+        if record.get("kind") == EVENT and record.get("event") == "turn_end"
+    ]
+    cutoff = log.last_seq
+    if turn_ends:
+        # only turns that finished cleanly may teach long-term memory; an
+        # unclosed/interrupted/failed turn might contain half-finished reasoning
+        completed = [
+            record["seq"] for record in turn_ends
+            if record.get("status") == "completed"
+        ]
+        if not completed:
+            return None
+        cutoff = max(completed)
     records = [
-        record for record in log.records()
-        if record.get("kind") == CHAT and record.get("seq", 0) > cursor
+        record for record in all_records
+        if record.get("kind") == CHAT
+        and record.get("seq", 0) > cursor
+        and record.get("seq", 0) <= cutoff
     ]
     if not records:
         return None
@@ -138,6 +157,7 @@ def _delta_for_log(log: SessionLog) -> dict | None:
         "records": records,
         "start_seq": records[0]["seq"],
         "end_seq": records[-1]["seq"],
+        "cutoff": cutoff,
         "tokens": tokens,
         "last_ts": last_ts,
     }
@@ -221,7 +241,10 @@ def _parse_ops(content: object) -> list:
     return data["ops"]
 
 
-def _request_ops(llm, store: MemoryStore, session_id: str, chunk: list[dict]) -> list:
+def _request_ops(
+    llm, store: MemoryStore, session_id: str, chunk: list[dict],
+    candidates: list[tuple[dict, int]] | None = None,
+) -> list:
     memory_text = store.load_text() or "(empty)"
     system = _DREAM_SYSTEM_PROMPT.format(
         hard=store.config.hard_bytes,
@@ -234,6 +257,19 @@ def _request_ops(llm, store: MemoryStore, session_id: str, chunk: list[dict]) ->
         f"New transcript chunk (#{chunk[0]['seq']} to #{chunk[-1]['seq']}), digest form:\n"
         + _format_chunk(chunk)
     )
+    if candidates:
+        lines = []
+        for entry, effective_source in candidates:
+            lines.append(
+                f"- [{entry.id}] created=#{entry.created} "
+                f"(source: #{effective_source}) {entry.text}"
+            )
+        user += (
+            "\n\nSESSION MEMORY CANDIDATES (notes the agent explicitly kept during "
+            "this session; promote only facts worth persisting across sessions, "
+            "using the shown source seq in {\"session\": \"" + session_id + "\", "
+            "\"seq\": N}):\n" + "\n".join(lines)
+        )
     response = llm.chat(messages=[
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -292,16 +328,33 @@ def maybe_dream(
                 if chunks_done >= MAX_CHUNKS_PER_RUN or failed:
                     break
                 report.sessions.append(delta["session_id"])
+                candidates: list[tuple[dict, int]] = []
+                try:
+                    cutoff = delta.get("cutoff", delta["end_seq"])
+                    for entry in SessionMemoryStore(delta["session_id"]).entries():
+                        if entry.created > cutoff:
+                            continue
+                        effective_source = entry.source if entry.source is not None else entry.created
+                        if effective_source > 0:
+                            candidates.append((entry, effective_source))
+                except OSError:
+                    candidates = []
                 for chunk in _split_chunks(delta["records"]):
                     if chunks_done >= MAX_CHUNKS_PER_RUN:
                         break
                     try:
-                        ops = _request_ops(llm, store, delta["session_id"], chunk)
+                        ops = _request_ops(
+                            llm, store, delta["session_id"], chunk, candidates=candidates,
+                        )
                     except Exception as exc:  # noqa: BLE001
                         report.errors.append(f"{delta['session_id']}#{chunk[0]['seq']}: {exc}")
                         failed = True
                         break
                     valid_sources = {(delta["session_id"], record["seq"]) for record in chunk}
+                    valid_sources.update(
+                        (delta["session_id"], effective_source)
+                        for _entry, effective_source in candidates
+                    )
                     result = store.apply_ops(
                         ops,
                         valid_sources=valid_sources,

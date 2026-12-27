@@ -11,6 +11,9 @@ from .edit import _changed_files
 
 class WriteFileTool(Tool):
     name = "write_file"
+    mutating = True
+    retry_safe = False
+    reversible = True
     description = (
         "Create a new file or completely overwrite an existing one. "
         "For small edits to existing files, prefer edit_file instead."

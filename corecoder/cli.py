@@ -42,6 +42,7 @@ from .session import (
     ensure_session_log,
     export_all_sessions,
     file_activity,
+    fork_at,
     fork_session,
     latest_session_id,
     list_sessions,
@@ -92,6 +93,10 @@ def _parse_args():
     )
     p.add_argument("--demo", action="store_true", help="Run the offline scripted demo (no API key needed)")
     p.add_argument("-r", "--resume", metavar="ID", help="Resume a saved session")
+    p.add_argument(
+        "--continue-turn", action="store_true",
+        help="After resuming, continue an unfinished (unclosed) turn from the log",
+    )
     sessions = p.add_mutually_exclusive_group()
     sessions.add_argument(
         "-c", "--continue", dest="continue_session", action="store_true",
@@ -197,6 +202,10 @@ def _parse_args():
         p.error("--continue cannot be combined with --resume")
     if args.continue_session and args.demo:
         p.error("--continue cannot be combined with --demo")
+    if args.continue_turn and args.resume is None and not args.continue_session:
+        p.error("--continue-turn requires --resume or --continue")
+    if args.continue_turn and args.demo:
+        p.error("--continue-turn cannot be combined with --demo")
     if args.since is not None and not args.usage_report:
         p.error("--since requires --usage-report")
     if args.until is not None and not args.usage_report:
@@ -254,7 +263,13 @@ def _show_sessions(query: str = "", *, cwd: Path | None = None, search_content: 
         console.print(message, style="dim")
     for s in sessions:
         title = f"{s['title']} | " if s.get("title") else ""
-        console.print(f"  {s['id']} ({s['model']}, {s['saved_at']}) {title}{s['preview']}", markup=False)
+        origin = ""
+        if s.get("parent_session"):
+            origin = f" [branch of {s['parent_session']}#{s.get('parent_seq', '?')}]"
+        console.print(
+            f"  {s['id']} ({s['model']}, {s['saved_at']}) {title}{s['preview']}{origin}",
+            markup=False,
+        )
 
 
 def _show_pricing(rows: list[dict]) -> None:
@@ -513,6 +528,19 @@ def _show_context(usage: dict, context: ContextManager | None = None):
 
 
 def _show_memory(agent: Agent):
+    session_store = getattr(agent, "session_memory_store", None)
+    if session_store is not None:
+        session_entries = session_store.entries()
+        session_text = session_store.load_text()
+        session_path = session_store.path or "(in-memory)"
+        console.print(
+            f"Session memory: [cyan]{session_path}[/cyan] "
+            f"({len(session_entries)} entries, {len(session_text.encode('utf-8'))} bytes)"
+        )
+        if session_text.strip():
+            console.print(Markdown(session_text))
+        else:
+            console.print("[dim]No session memory yet. The model can call session_memory to add notes.[/dim]")
     config = getattr(agent, "memory_config", None)
     store = getattr(agent, "memory_store", None)
     if config is None or not config.enabled or store is None:
@@ -622,7 +650,7 @@ def _show_checkpoints(*, hint: str = "/undo or /undo N") -> None:
     console.print(f"[dim]Use {hint} to revert the most recent checkpoint(s).[/dim]")
 
 
-def _undo_pending_checkpoints(steps: int) -> bool:
+def _undo_pending_checkpoints(steps: int, session_id: str | None = None) -> bool:
     from .checkpoints import pending, undo
 
     stopped = False
@@ -631,7 +659,7 @@ def _undo_pending_checkpoints(steps: int) -> bool:
         if not before:
             console.print("Nothing to undo.")
             break
-        message = undo()
+        message = undo(session_id=session_id)
         console.print(message)
         if pending() == before:
             stopped = True
@@ -640,6 +668,45 @@ def _undo_pending_checkpoints(steps: int) -> bool:
     if left:
         console.print(f"[dim]{left} more checkpoint(s) on the stack.[/dim]")
     return stopped
+
+
+def _show_rewind_candidates(agent: Agent) -> None:
+    from .replay import marks_for_rewind
+
+    marks = marks_for_rewind(agent.session_log)
+    if not marks:
+        console.print("[dim]No session checkpoints/marks yet.[/dim]")
+        return
+    console.print("[bold]Session checkpoints (newest first):[/bold]")
+    for mark in reversed(marks):
+        note = f" — {mark['note']}" if mark.get("note") else ""
+        console.print(f"  #{mark['seq']} {mark['name']}{note}", markup=False)
+    console.print("[dim]Create a branch with /rewind <name|seq> [--files].[/dim]")
+
+
+def _stream_turn(agent: Agent, runner) -> str:
+    """Run chat()/resume_turn() with the REPL's streaming callbacks."""
+    streamed: list[str] = []
+
+    def on_token(tok):
+        streamed.append(tok)
+        print(tok, end="", flush=True)
+
+    def on_tool(name, kwargs):
+        console.print(f"\n[dim]> {name}({_brief(kwargs)})[/dim]")
+
+    def on_reasoning(tok):
+        streamed.append(tok)
+        console.print(f"[dim]{tok}[/dim]", end="")
+
+    response = runner(on_token=on_token, on_tool=on_tool, on_reasoning=on_reasoning)
+    if streamed:
+        print()
+    else:
+        console.print(Markdown(response or ""))
+    if getattr(agent, "last_finish_reason", None) == "length":
+        console.print("[yellow]The reply hit the max_tokens limit and is incomplete.[/yellow]")
+    return response
 
 
 def main():
@@ -1086,6 +1153,33 @@ def main():
             err_console.print(resume_line, markup=False)
         else:
             console.print(resume_line, style="green", markup=False)
+        status = agent.pending_resume_info()
+        if status.get("open"):
+            if args.continue_turn:
+                if json_output:
+                    agent.resume_turn()
+                else:
+                    try:
+                        _stream_turn(agent, agent.resume_turn)
+                        _maybe_auto_dream(agent)
+                    except KeyboardInterrupt:
+                        console.print("\n[yellow]Interrupted.[/yellow]")
+                    except Exception as exc:  # noqa: BLE001
+                        console.print(f"\n[red]Error: {exc}[/red]")
+            elif not json_output:
+                console.print(
+                    f"Unfinished turn {status['turn']} at #{status['seq']} "
+                    f"({status['pending_tools']} pending tool call(s), Phase: {status['phase']}). "
+                    "Type /continue to resume it, or rerun with --continue-turn.",
+                    style="yellow", markup=False,
+                )
+        elif args.continue_turn and not json_output:
+            console.print("[dim]No unfinished turn to resume.[/dim]")
+        elif not json_output and status.get("status") in ("interrupted", "failed"):
+            console.print(
+                f"[dim]Last turn {status['turn']} ended with status {status['status']}; "
+                "it will not be resumed automatically.[/dim]"
+            )
 
     # one-shot mode
     if args.prompt is not None:
@@ -1281,10 +1375,14 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
                 )
             else:
                 console.print("[yellow]Plan mode off.[/yellow]")
+            agent.persist_runtime()
             continue
         if agent.plan_mode and user_input.lower() in ("approve", "/approve"):
             agent.plan_mode = False
+            if isinstance(agent.plan, dict) and agent.plan.get("status") == "draft":
+                agent.plan = {"status": "approved", "text": agent.plan.get("text", "")}
             console.print("[yellow]Plan mode off.[/yellow]")
+            agent.persist_runtime()
             user_input = "approve"  # the approval itself goes to the model, which then executes
         if user_input == "/tokens":
             p = agent.llm.total_prompt_tokens
@@ -1303,6 +1401,100 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
             continue
         if user_input == "/dream" or user_input.startswith("/dream "):
             _run_dream_command(agent, user_input[len("/dream"):].strip())
+            continue
+        if user_input == "/continue":
+            status = agent.pending_resume_info()
+            if not status.get("open"):
+                last = status.get("status")
+                suffix = f" (last turn ended with status {last})" if last in ("interrupted", "failed") else ""
+                console.print(f"[dim]No unfinished turn to resume{suffix}.[/dim]")
+                continue
+            try:
+                _stream_turn(agent, agent.resume_turn)
+                _maybe_auto_dream(agent)
+            except KeyboardInterrupt:
+                console.print("\n[yellow]Interrupted.[/yellow]")
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"\n[red]Error: {exc}[/red]")
+            continue
+        if user_input == "/checkpoint" or user_input.startswith("/checkpoint "):
+            arg = user_input[len("/checkpoint"):].strip()
+            if not arg:
+                _show_rewind_candidates(agent)
+                continue
+            name, _, note = arg.partition(" ")
+            name = name.strip()
+            if not name or any(ch.isspace() for ch in name):
+                console.print("[yellow]Usage: /checkpoint [name] [note][/yellow]")
+                continue
+            seq = agent.add_mark(name, note.strip())
+            console.print(f"[green]Checkpoint '{name}' at #{seq}[/green]", markup=False)
+            continue
+        if user_input == "/rewind" or user_input.startswith("/rewind "):
+            parts = user_input.split()
+            rollback_files = "--files" in parts[1:]
+            targets = [p for p in parts[1:] if p != "--files"]
+            if any(p.startswith("-") for p in targets):
+                console.print("[yellow]Usage: /rewind [name|seq] [--files][/yellow]")
+                continue
+            if not targets:
+                _show_rewind_candidates(agent)
+                continue
+            target = targets[0]
+            from .replay import marks_for_rewind
+
+            marks = marks_for_rewind(agent.session_log)
+            if target.isdigit():
+                seq = int(target)
+                label = f"#{seq}"
+                branch_name = None
+            else:
+                matches = [m for m in marks if m.get("name") == target]
+                if not matches:
+                    console.print(f"[red]Unknown checkpoint '{target}'. Use /rewind to list them.[/red]", markup=False)
+                    continue
+                seq = matches[-1]["seq"]
+                label = f"checkpoint '{target}' (#{seq})"
+                branch_name = target
+            if not 1 <= seq <= agent.session_log.last_seq:
+                console.print(
+                    f"[red]Seq #{seq} is out of range (1..{agent.session_log.last_seq}).[/red]",
+                    markup=False,
+                )
+                continue
+            try:
+                confirm = pt_prompt(f"Create a new branch at {label}? [y/N] ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                confirm = ""
+            if confirm not in ("y", "yes"):
+                console.print("[dim]Cancelled.[/dim]")
+                continue
+            parent_id = agent.session_log.session_id
+            try:
+                new_id = fork_at(
+                    parent_id, seq,
+                    branch_name=branch_name,
+                    model=getattr(agent.llm, "model", None),
+                    cwd=str(cwd),
+                    parent_log=agent.session_log,
+                )
+            except (OSError, ValueError) as exc:
+                console.print(f"[red]Could not create branch: {exc}[/red]", markup=False)
+                continue
+            if rollback_files:
+                from . import checkpoints
+
+                messages = checkpoints.rollback_after(parent_id, seq)
+                if messages:
+                    for message in messages:
+                        console.print(message, markup=False)
+                else:
+                    console.print("[dim]No file changes to roll back after that point.[/dim]")
+                console.print("[dim]Bash side effects are not reversible.[/dim]")
+            agent.attach_session(new_id)
+            agent.session_id = new_id
+            session_id = new_id
+            console.print(f"[green]Switched to branch {new_id} at #{seq}[/green]", markup=False)
             continue
         if user_input == "/model" or user_input.startswith("/model "):
             new_model = user_input[7:].strip() if user_input.startswith("/model ") else ""
@@ -1388,7 +1580,8 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
                 if not 1 <= steps <= 100:
                     console.print("[yellow]Usage: /undo [N][/yellow]")
                     continue
-            _undo_pending_checkpoints(steps)
+            current_sid = session_id or getattr(agent, "session_id", None) or agent.session_log.session_id
+            _undo_pending_checkpoints(steps, session_id=current_sid)
             continue
         if user_input in (
             "/sessions", "/sessions --here", "/sessions --pinned",
@@ -1538,6 +1731,9 @@ def _show_help():
         "  /export [FILE] Export the dialogue as Markdown (stdout without FILE)\n"
         "  /checkpoints   List pending undo checkpoints newest first\n"
         "  /undo [N]      Revert the most recent file change, or the last N\n"
+        "  /continue      Resume an unfinished turn left by a crash\n"
+        "  /checkpoint [name] [note]  Add a named session bookmark\n"
+        "  /rewind [name|seq] [--files]  Branch a new session from a checkpoint\n"
         "  /plan          Toggle plan mode: read-only, then a plan to approve\n"
         "  /save          Save session to disk\n"
         "  /pin           Pin the saved session; /unpin removes the pin\n"

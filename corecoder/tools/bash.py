@@ -54,6 +54,9 @@ _DANGEROUS_PATTERNS = [
 
 class BashTool(Tool):
     name = "bash"
+    mutating = True
+    retry_safe = False
+    reversible = False
     description = (
         "Execute a shell command. Returns stdout, stderr, and exit code. "
         "Use this for running tests, installing packages, git operations, etc."

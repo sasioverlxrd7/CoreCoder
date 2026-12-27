@@ -20,6 +20,9 @@ _MAX_TEAM_SIZE = 8
 
 class AgentTool(Tool):
     name = "agent"
+    mutating = True
+    retry_safe = False
+    reversible = False
     description = (
         "Spawn a sub-agent to handle a complex sub-task independently. "
         "The sub-agent has its own context and tool access. Use this for: "
@@ -89,6 +92,8 @@ class AgentTool(Tool):
         for original in parent.tools:
             if original.name == "agent":
                 continue  # no recursive agents
+            if original.name == "session_memory":
+                continue  # the main agent exclusively owns session memory
             if mode == "research" and original.name not in Permission.READ_ONLY:
                 continue
             tool = copy.copy(original)

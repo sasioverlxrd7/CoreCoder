@@ -165,7 +165,40 @@ class ContextManager:
         if self.log is not None:
             for record in self.log.records_since(self.fold_seq):
                 messages.append(record_to_message(record))
-        return messages
+        return self.order_tool_replies(messages)
+
+    @staticmethod
+    def order_tool_replies(messages: list[dict]) -> list[dict]:
+        """Put each tool batch back into assistant tool_calls order.
+
+        Parallel tool results are appended to the log as they finish; the
+        provider expects the replies to match the declared call order.
+        """
+        ordered: list[dict] = []
+        index = 0
+        while index < len(messages):
+            message = messages[index]
+            ordered.append(message)
+            index += 1
+            calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+            if not isinstance(calls, list) or not calls:
+                continue
+            batch: list[dict] = []
+            while index < len(messages) and messages[index].get("role") == "tool":
+                batch.append(messages[index])
+                index += 1
+            by_id = {
+                m.get("tool_call_id"): m for m in batch
+                if isinstance(m.get("tool_call_id"), str)
+            }
+            ids = [call.get("id") for call in calls if isinstance(call, dict)]
+            unique = isinstance(ids, list) and all(isinstance(i, str) for i in ids) and len(set(ids)) == len(ids)
+            if unique and len(batch) == len(ids) and all(i in by_id for i in ids):
+                ordered.extend(by_id[i] for i in ids)
+            else:
+                # ambiguous batch (duplicate or missing call ids): keep log order
+                ordered.extend(batch)
+        return ordered
 
     @classmethod
     def has_summary_prefix(cls, messages: list[dict]) -> bool:

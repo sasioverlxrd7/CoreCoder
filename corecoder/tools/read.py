@@ -9,6 +9,8 @@ from .base import Tool
 
 class ReadFileTool(Tool):
     name = "read_file"
+    mutating = False
+    retry_safe = True
     description = (
         "Read a file's contents with line numbers. "
         "Always read a file before editing it."

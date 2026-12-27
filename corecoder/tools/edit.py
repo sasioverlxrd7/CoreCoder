@@ -24,6 +24,9 @@ _changed_files: set[str] = set()
 
 class EditFileTool(Tool):
     name = "edit_file"
+    mutating = True
+    retry_safe = False
+    reversible = True
     description = (
         "Edit a file by replacing an exact string match. "
         "old_string must appear exactly once in the file for safety. "
