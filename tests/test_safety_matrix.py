@@ -11,14 +11,14 @@ from typing import ClassVar
 
 import pytest
 
-from corecoder import Agent
-from corecoder.demo import ScriptedLLM
-from corecoder.hooks import Hooks
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.permissions import Permission
-from corecoder.tools.base import Tool
-from corecoder.tools.grep import GrepTool
-from corecoder.tools.write import WriteFileTool
+from quillcoder import Agent
+from quillcoder.demo import ScriptedLLM
+from quillcoder.hooks import Hooks
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.permissions import Permission
+from quillcoder.tools.base import Tool
+from quillcoder.tools.grep import GrepTool
+from quillcoder.tools.write import WriteFileTool
 
 
 def _write_call(call_id, path):

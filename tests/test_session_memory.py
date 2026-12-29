@@ -6,17 +6,17 @@ import json
 
 import pytest
 
-from corecoder import session
-from corecoder import session_memory as sm_module
-from corecoder.agent import Agent
-from corecoder.demo import ScriptedLLM
-from corecoder.dream import maybe_dream
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.memory import MemoryConfig
-from corecoder.session_log import SessionLog
-from corecoder.session_memory import SessionMemoryStore
-from corecoder.tools.agent import AgentTool
-from corecoder.tools.session_memory import SessionMemoryTool
+from quillcoder import session
+from quillcoder import session_memory as sm_module
+from quillcoder.agent import Agent
+from quillcoder.demo import ScriptedLLM
+from quillcoder.dream import maybe_dream
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.memory import MemoryConfig
+from quillcoder.session_log import SessionLog
+from quillcoder.session_memory import SessionMemoryStore
+from quillcoder.tools.agent import AgentTool
+from quillcoder.tools.session_memory import SessionMemoryTool
 
 _NO_MEMORY = MemoryConfig(enabled=False)
 
@@ -100,7 +100,7 @@ def test_session_memory_tool_add_update_delete_and_source_validation():
 
 def test_session_memory_injection_priority_and_refresh(tmp_path):
     memory_file = tmp_path / "memory.md"
-    memory_file.write_text("# CoreCoder Memory\nglobal fact\n", encoding="utf-8")
+    memory_file.write_text("# QuillCoder Memory\nglobal fact\n", encoding="utf-8")
     store = SessionMemoryStore("s1")
     store.add("session fact", created=1, source=1)
     config = MemoryConfig(enabled=True, path=memory_file, min_tokens=1)

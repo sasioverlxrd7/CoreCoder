@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from corecoder import cli, session
+from quillcoder import cli, session
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def test_usage_report_by_project_groups_cwd_and_omits_unknown(
     )
     before = {path.name: path.read_bytes() for path in isolated_sessions.iterdir()}
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--by-project", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--by-project", "--json"])
     cli.main()
 
     output = capsys.readouterr()
@@ -88,7 +88,7 @@ def test_usage_report_by_project_groups_cwd_and_omits_unknown(
     assert "secret" not in output.out
     assert {path.name: path.read_bytes() for path in isolated_sessions.iterdir()} == before
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--by-project"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--by-project"])
     cli.main()
     text = capsys.readouterr().out
     assert "Project usage (unknown working directories omitted):" in text
@@ -96,7 +96,7 @@ def test_usage_report_by_project_groups_cwd_and_omits_unknown(
     assert f"  {project_b}: 1 session, 300 prompt + 200 completion = 500 total, ~$0.0002" in text
     assert "secret" not in text
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--json"])
     cli.main()
     assert "projects" not in json.loads(capsys.readouterr().out)
 
@@ -115,13 +115,13 @@ def test_usage_report_by_project_failures_and_here(isolated_sessions, monkeypatc
         {"gpt-4o-mini": (100, 50)}, "outside",
     )
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--by-project"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--by-project"])
     with pytest.raises(SystemExit) as excinfo:
         cli.main()
     assert excinfo.value.code == 2
     assert "--by-project requires --usage-report" in capsys.readouterr().err
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--by-project", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--by-project", "--json"])
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(project)
         cli.main()
@@ -129,7 +129,7 @@ def test_usage_report_by_project_failures_and_here(isolated_sessions, monkeypatc
     assert [entry["path"] for entry in payload["projects"]] == [str(other), str(project)]
 
     monkeypatch.setattr(sys, "argv", [
-        "corecoder", "--usage-report", "--by-project", "--here", "--json",
+        "quillcoder", "--usage-report", "--by-project", "--here", "--json",
     ])
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(project)

@@ -5,11 +5,11 @@ from unittest import mock
 
 import pytest
 
-from corecoder import Agent, cli
-from corecoder.demo import ScriptedLLM
-from corecoder.llm import LLM, IncompleteStreamError, LLMResponse, ToolCall
-from corecoder.permissions import Permission
-from corecoder.tools.write import WriteFileTool
+from quillcoder import Agent, cli
+from quillcoder.demo import ScriptedLLM
+from quillcoder.llm import LLM, IncompleteStreamError, LLMResponse, ToolCall
+from quillcoder.permissions import Permission
+from quillcoder.tools.write import WriteFileTool
 from tests.conftest import repl_with
 
 
@@ -46,7 +46,7 @@ def test_stream_without_finish_reason_is_retried_like_a_transport_error():
         iter([_chunk("part")]),
         iter([_chunk("full", finish_reason="stop")]),
     ])
-    with mock.patch("corecoder.llm.time.sleep"):
+    with mock.patch("quillcoder.llm.time.sleep"):
         result = llm.chat(messages=[{"role": "user", "content": "hi"}])
     assert result.content == "full"
     assert llm.client.chat.completions.create.call_count == 2
@@ -54,7 +54,7 @@ def test_stream_without_finish_reason_is_retried_like_a_transport_error():
 
 def test_stream_without_finish_reason_raises_after_retries():
     llm = _llm_returning([iter([_chunk("part")]) for _ in range(3)])
-    with mock.patch("corecoder.llm.time.sleep"), pytest.raises(IncompleteStreamError):
+    with mock.patch("quillcoder.llm.time.sleep"), pytest.raises(IncompleteStreamError):
         llm.chat(messages=[{"role": "user", "content": "hi"}])
     assert llm.client.chat.completions.create.call_count == 3
 

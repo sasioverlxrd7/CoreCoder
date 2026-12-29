@@ -18,14 +18,14 @@ from pathlib import Path, PurePosixPath
 def main():
     wheel = Path(sys.argv[1]).resolve()
     checkout = Path(__file__).resolve().parent.parent
-    import corecoder
+    import quillcoder
 
-    package = Path(corecoder.__file__).resolve().parent
-    assert not package.is_relative_to(checkout / "corecoder"), "checkout shadows the installed wheel"
-    assert corecoder.__version__ == metadata.version("corecoder")
+    package = Path(quillcoder.__file__).resolve().parent
+    assert not package.is_relative_to(checkout / "quillcoder"), "checkout shadows the installed wheel"
+    assert quillcoder.__version__ == metadata.version("quillcoder")
     with zipfile.ZipFile(wheel) as archive:
-        sources = [name for name in archive.namelist() if name.startswith("corecoder/") and name.endswith(".py")]
-        expected = {path.relative_to(checkout).as_posix() for path in (checkout / "corecoder").rglob("*.py")}
+        sources = [name for name in archive.namelist() if name.startswith("quillcoder/") and name.endswith(".py")]
+        expected = {path.relative_to(checkout).as_posix() for path in (checkout / "quillcoder").rglob("*.py")}
         assert set(sources) == expected and len(sources) == len(expected), "wheel source inventory differs"
         for name in sources:
             relative = PurePosixPath(name)
@@ -33,17 +33,17 @@ def main():
             assert (checkout / relative).read_bytes() == archive.read(name), name
             assert (package.parent / relative).read_bytes() == archive.read(name), name
     with tempfile.TemporaryDirectory(prefix="corecoder-wheel-") as work:
-        cli = shutil.which("corecoder")
+        cli = shutil.which("quillcoder")
         assert cli, "installed console entry point is missing"
         help_result = subprocess.run([cli, "--help"], cwd=work, capture_output=True, text=True, check=True)
-        assert "corecoder" in help_result.stdout.lower()
+        assert "quillcoder" in help_result.stdout.lower()
         assert "--allow-tool" in help_result.stdout
         assert "--json" in help_result.stdout
         env = os.environ.copy()
         for key in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "CORECODER_API_KEY", "PYTHONPATH"):
             env.pop(key, None)
         env.update(HOME=work, USERPROFILE=work)
-        from corecoder.permissions import Permission as InstalledPermission
+        from quillcoder.permissions import Permission as InstalledPermission
         scoped = InstalledPermission(allowed_tools={"write_file"})
         assert scoped.check("write_file", {}) is None
         assert "non-interactive" in scoped.check("bash", {})
@@ -74,7 +74,7 @@ def main():
         assert oneshot_parse_error.returncode == 2
         assert "--json requires --list-sessions" in oneshot_parse_error.stderr
         assert "--prompt" in oneshot_parse_error.stderr
-        from corecoder.permissions import Permission
+        from quillcoder.permissions import Permission
 
         malformed_store = Path(work) / "malformed-permissions.json"
         malformed_store.write_text('{"always": 123}', encoding="utf-8")
@@ -83,10 +83,10 @@ def main():
         permission = Permission(persist_path=malformed_store)
         assert permission.check("bash", {}) is None
         assert "non-interactive" in permission.check("edit_file", {})
-        from corecoder.agent import Agent as InstalledAgent
-        from corecoder.cli import _run_once as installed_run_once
-        from corecoder.demo import ScriptedLLM
-        from corecoder.llm import LLMResponse
+        from quillcoder.agent import Agent as InstalledAgent
+        from quillcoder.cli import _run_once as installed_run_once
+        from quillcoder.demo import ScriptedLLM
+        from quillcoder.llm import LLMResponse
 
         oneshot_agent = InstalledAgent(
             llm=ScriptedLLM([LLMResponse(content="hello", finish_reason="stop")], model="scripted-demo")
@@ -699,10 +699,10 @@ def main():
             capture_output=True, text=True, check=True, timeout=20,
         )
         assert not doctor_text.stderr
-        assert "CoreCoder" in doctor_text.stdout
+        assert "QuillCoder" in doctor_text.stdout
         assert "API key: missing" in doctor_text.stdout and "Status: ok with 1 warning(s)" in doctor_text.stdout
         version = subprocess.run([cli, "--version"], cwd=work, env=env, capture_output=True, text=True, check=True)
-        assert version.stdout.strip() == f"corecoder {corecoder.__version__}"
+        assert version.stdout.strip() == f"quillcoder {quillcoder.__version__}"
         invalid = subprocess.run([cli, "--resume", "corrupt-session"], cwd=work, env=env,
                                  capture_output=True, text=True, check=False)
         assert invalid.returncode == 1 and "invalid session file" in invalid.stderr.lower(), invalid
@@ -738,7 +738,7 @@ def main():
         paged_config.write_text(json.dumps({"mcpServers": {"paged": {
             "command": sys.executable, "args": [str(paged_server)],
         }}}), encoding="utf-8")
-        from corecoder import mcp as installed_mcp
+        from quillcoder import mcp as installed_mcp
 
         loaded_tools = installed_mcp.load_mcp_tools(paged_config)
         assert [tool.name for tool in loaded_tools] == ["mcp__paged__first", "mcp__paged__second"]
@@ -776,9 +776,9 @@ def main():
             )
         )
         loaded = {name: Path(module.__file__).resolve() for name, module in list(sys.modules.items())
-                  if (name == "corecoder" or name.startswith("corecoder.")) and getattr(module, "__file__", None)}
+                  if (name == "quillcoder" or name.startswith("quillcoder.")) and getattr(module, "__file__", None)}
         assert all(path.is_relative_to(package) for path in loaded.values()), loaded
-    print(json.dumps({"version": corecoder.__version__, "wheelSha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+    print(json.dumps({"version": quillcoder.__version__, "wheelSha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
                       "packageRoot": str(package), "matchingPythonFiles": len(sources),
                       "consoleExit": help_result.returncode, "scopedConflictExit": scoped_conflict.returncode,
                       "scopedMissingExit": scoped_missing.returncode,

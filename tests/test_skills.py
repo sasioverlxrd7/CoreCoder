@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from corecoder.skills import MAX_SKILL_BYTES, SkillError, list_skills, load_skill
+from quillcoder.skills import MAX_SKILL_BYTES, SkillError, list_skills, load_skill
 
 
 def _write_skill(cwd, name, body="# Checklist\n\nList facts first.\n"):

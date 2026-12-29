@@ -3,7 +3,7 @@
 Tools build a ``SandboxRequest`` and call the broker bound for the current
 agent run.  The broker picks a backend:
 
-- ``linux``: spawn ``python -m corecoder.sandbox.launcher`` in a new session,
+- ``linux``: spawn ``python -m quillcoder.sandbox.launcher`` in a new session,
   optionally attach it to a fresh cgroup, send the serialized request +
   policy on stdin, enforce timeout by killing the whole process group, and
   decode the result.  The launcher applies rlimits / no_new_privs / Landlock /
@@ -199,7 +199,7 @@ class SandboxBroker:
             "cgroup": cgroup is not None,
         }).encode("utf-8")
 
-        cmd = [sys.executable, "-m", "corecoder.sandbox.launcher"]
+        cmd = [sys.executable, "-m", "quillcoder.sandbox.launcher"]
         try:
             proc = subprocess.Popen(
                 cmd,

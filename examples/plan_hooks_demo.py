@@ -18,11 +18,11 @@ from rich.panel import Panel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from corecoder.agent import Agent
-from corecoder.cli import _brief
-from corecoder.demo import ScriptedLLM
-from corecoder.hooks import Hooks
-from corecoder.llm import LLMResponse, ToolCall
+from quillcoder.agent import Agent
+from quillcoder.cli import _brief
+from quillcoder.demo import ScriptedLLM
+from quillcoder.hooks import Hooks
+from quillcoder.llm import LLMResponse, ToolCall
 
 console = Console()
 
@@ -112,7 +112,7 @@ def run() -> int:
     agent = Agent(llm=ScriptedLLM(_script(workdir)), hooks=DemoHooks())
     agent.plan_mode = True
 
-    console.print(Panel.fit(f"[bold]{TASK}[/]", title="corecoder demo · plan mode + hooks (offline)"))
+    console.print(Panel.fit(f"[bold]{TASK}[/]", title="QuillCoder demo · plan mode + hooks (offline)"))
     console.print("[dim]plan mode ON — mutating tools are refused until the plan is approved[/]")
 
     plan = agent.chat(

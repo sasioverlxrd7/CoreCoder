@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from corecoder import cli, session
+from quillcoder import cli, session
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def test_usage_report_by_model_groups_models_and_sorts_by_tokens(
     )
     before = {path.name: path.read_bytes() for path in isolated_sessions.iterdir()}
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--by-model", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--by-model", "--json"])
     cli.main()
 
     output = capsys.readouterr()
@@ -70,7 +70,7 @@ def test_usage_report_by_model_groups_models_and_sorts_by_tokens(
     assert "secret" not in output.out
     assert {path.name: path.read_bytes() for path in isolated_sessions.iterdir()} == before
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--by-model"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--by-model"])
     cli.main()
     text = capsys.readouterr().out
     assert "Model usage:" in text
@@ -85,7 +85,7 @@ def test_usage_report_by_model_json_only_with_flag(isolated_sessions, monkeypatc
         {"gpt-4o-mini": (100, 50)}, "hello",
     )
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--json"])
     cli.main()
     payload = json.loads(capsys.readouterr().out)
     assert "models" not in payload
@@ -100,7 +100,7 @@ def test_usage_report_by_model_unknown_price(isolated_sessions, monkeypatch, cap
         {"mystery-model": (10, 5)}, "inside",
     )
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--by-model", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--by-model", "--json"])
     cli.main()
     rows = json.loads(capsys.readouterr().out)["models"]
     assert rows == [{
@@ -108,14 +108,14 @@ def test_usage_report_by_model_unknown_price(isolated_sessions, monkeypatch, cap
         "completion_tokens": 5, "total_tokens": 15, "estimated_cost_usd": None,
     }]
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--by-model"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--by-model"])
     cli.main()
     text = capsys.readouterr().out
     assert "mystery-model: 1 session, 10 prompt + 5 completion = 15 total, cost unavailable" in text
 
 
 def test_by_model_requires_usage_report(isolated_sessions, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--by-model"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--by-model"])
     with pytest.raises(SystemExit) as excinfo:
         cli.main()
     assert excinfo.value.code == 2

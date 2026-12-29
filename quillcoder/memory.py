@@ -35,7 +35,7 @@ _ENTRY_RE = re.compile(
     r"\(source:\s*(?P<session>[^#\s]+)#(?P<seq>\d+),\s*(?P<date>\d{4}-\d{2}-\d{2})\)\s+"
     r"(?P<text>.+?)\s*$"
 )
-_DEFAULT_HEADER = ["# CoreCoder Memory", ""]
+_DEFAULT_HEADER = ["# QuillCoder Memory", ""]
 _MAX_FACT_CHARS = 300
 _OPS = ("add", "update", "delete")
 

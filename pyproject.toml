@@ -4,7 +4,7 @@ requires = ["hatchling==1.27.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "corecoder"
+name = "quillcoder"
 version = "0.58.0"
 description = "Minimal AI coding agent (6,456 lines of Python) inspired by Claude Code. Works with any LLM. (formerly NanoCoder)"
 readme = "README.md"
@@ -36,14 +36,14 @@ dependencies = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["corecoder"]
+packages = ["quillcoder"]
 
 [project.optional-dependencies]
 litellm = ["litellm>=1.60.0,<2.0.0"]
 dev = ["pytest>=7.0", "ruff>=0.9.0"]
 
 [project.scripts]
-corecoder = "corecoder.cli:main"
+quillcoder = "quillcoder.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/he-yufeng/CoreCoder"

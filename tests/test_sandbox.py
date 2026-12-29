@@ -1,4 +1,4 @@
-"""Tests for the OS-level sandbox (corecoder.sandbox).
+"""Tests for the OS-level sandbox (quillcoder.sandbox).
 
 The sandbox restricts processes irreversibly (Landlock/seccomp), so no test
 ever installs restrictions into the pytest process itself: enforcement tests
@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from corecoder import checkpoints
-from corecoder.agent import Agent
-from corecoder.demo import ScriptedLLM
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.permissions import Permission
-from corecoder.sandbox import (
+from quillcoder import checkpoints
+from quillcoder.agent import Agent
+from quillcoder.demo import ScriptedLLM
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.permissions import Permission
+from quillcoder.sandbox import (
     DEFAULT_DENIED_SYSCALLS,
     SandboxBroker,
     SandboxPolicy,
@@ -28,14 +28,14 @@ from corecoder.sandbox import (
     bind_broker,
     reset_broker,
 )
-from corecoder.sandbox import landlock, seccomp
-from corecoder.sandbox.broker import _linux_supported, sanitized_env
-from corecoder.tools.bash import BashTool
-from corecoder.tools.edit import EditFileTool
-from corecoder.tools.glob_tool import GlobTool
-from corecoder.tools.grep import GrepTool
-from corecoder.tools.read import ReadFileTool
-from corecoder.tools.write import WriteFileTool
+from quillcoder.sandbox import landlock, seccomp
+from quillcoder.sandbox.broker import _linux_supported, sanitized_env
+from quillcoder.tools.bash import BashTool
+from quillcoder.tools.edit import EditFileTool
+from quillcoder.tools.glob_tool import GlobTool
+from quillcoder.tools.grep import GrepTool
+from quillcoder.tools.read import ReadFileTool
+from quillcoder.tools.write import WriteFileTool
 
 LINUX_SANDBOX = pytest.mark.skipif(
     not _linux_supported(),

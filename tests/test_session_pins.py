@@ -3,8 +3,8 @@ import sys
 
 import pytest
 
-from corecoder import Agent, Config, cli, session
-from corecoder.demo import ScriptedLLM
+from quillcoder import Agent, Config, cli, session
+from quillcoder.demo import ScriptedLLM
 from tests.conftest import repl_with
 
 
@@ -66,21 +66,21 @@ def test_pinned_sessions_sort_first_without_changing_catalog_json(isolated_sessi
 def test_cli_pin_filter_and_unpin_are_offline(isolated_sessions, monkeypatch, capsys):
     session.save_session([], "m", "important")
     session.save_session([], "m", "other")
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--pin-session", "important"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--pin-session", "important"])
     cli.main()
     assert "Pinned session: important" in capsys.readouterr().out
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--list-sessions", "--pinned", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--list-sessions", "--pinned", "--json"])
     cli.main()
     result = capsys.readouterr()
     assert not result.err and json.loads(result.out) == [
         {"id": "important", "model": "m", "saved_at": session.read_session("important").saved_at, "preview": ""},
     ]
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--unpin-session", "important"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--unpin-session", "important"])
     cli.main()
     assert "Unpinned session: important" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--list-sessions", "--pinned", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--list-sessions", "--pinned", "--json"])
     cli.main()
     assert json.loads(capsys.readouterr().out) == []
 
@@ -116,7 +116,7 @@ def test_repl_can_pin_the_just_saved_session_and_filter_it(isolated_sessions, mo
     ],
 )
 def test_pin_options_reject_conflicting_modes(args, isolated_sessions, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
     with pytest.raises(SystemExit) as error:
         cli.main()
     assert error.value.code == 2

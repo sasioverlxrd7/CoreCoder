@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from corecoder import mcp
-from corecoder.agent import Agent
-from corecoder.demo import ScriptedLLM
-from corecoder.hooks import Hooks
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.mcp import MCPError, load_mcp_tools
-from corecoder.permissions import Permission
+from quillcoder import mcp
+from quillcoder.agent import Agent
+from quillcoder.demo import ScriptedLLM
+from quillcoder.hooks import Hooks
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.mcp import MCPError, load_mcp_tools
+from quillcoder.permissions import Permission
 from tests.mcp_resource_fixture import ResourceServer
 
 

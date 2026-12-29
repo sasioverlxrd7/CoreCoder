@@ -3,13 +3,13 @@
 import json
 from pathlib import Path
 
-from corecoder import Agent, Config, checkpoints
-from corecoder import session as session_module
-from corecoder.context import estimate_tokens
-from corecoder.demo import ScriptedLLM
-from corecoder.llm import LLMResponse
-from corecoder.tools import bash as bash_module
-from corecoder.tools import edit as edit_module
+from quillcoder import Agent, Config, checkpoints
+from quillcoder import session as session_module
+from quillcoder.context import estimate_tokens
+from quillcoder.demo import ScriptedLLM
+from quillcoder.llm import LLMResponse
+from quillcoder.tools import bash as bash_module
+from quillcoder.tools import edit as edit_module
 from tests.conftest import repl_with
 
 

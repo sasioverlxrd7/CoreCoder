@@ -263,7 +263,7 @@ def _walk_for_search(root: Path, include: str | None) -> tuple[list[Path], bool]
     process (the local backend), so existing tool-level patches still apply.
     Inside the sandboxed launcher the tool module is absent and the default
     walker runs."""
-    tool_mod = sys.modules.get("corecoder.tools.grep")
+    tool_mod = sys.modules.get("quillcoder.tools.grep")
     if tool_mod is not None and hasattr(getattr(tool_mod, "GrepTool", None), "_walk"):
         return tool_mod.GrepTool._walk(root, include)
     return _walk(root, include)

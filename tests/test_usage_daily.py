@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from corecoder import cli, session
+from quillcoder import cli, session
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def test_usage_report_daily_groups_dates_models_and_cost(isolated_sessions, monk
     session.save_session([], "fixture-model", "no-usage")
     before = {path.name: path.read_bytes() for path in isolated_sessions.iterdir()}
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--daily", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--daily", "--json"])
     cli.main()
 
     output = capsys.readouterr()
@@ -88,7 +88,7 @@ def test_usage_report_daily_groups_dates_models_and_cost(isolated_sessions, monk
     assert "private" not in output.out
     assert {path.name: path.read_bytes() for path in isolated_sessions.iterdir()} == before
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--daily"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--daily"])
     cli.main()
     text = capsys.readouterr().out
     assert "Daily usage (unknown saved dates omitted):" in text
@@ -96,7 +96,7 @@ def test_usage_report_daily_groups_dates_models_and_cost(isolated_sessions, monk
     assert "2026-02-01: 1 session, 40 prompt + 20 completion = 60 total, ~$0.0000" in text
     assert "private" not in text
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--json"])
     cli.main()
     assert "days" not in json.loads(capsys.readouterr().out)
 
@@ -111,7 +111,7 @@ def test_usage_report_daily_respects_date_window_and_unpriced_models(isolated_se
         {"gpt-4o-mini": (100, 50)}, "outside",
     )
     monkeypatch.setattr(sys, "argv", [
-        "corecoder", "--usage-report", "--daily", "--since", "2026-02-01",
+        "quillcoder", "--usage-report", "--daily", "--since", "2026-02-01",
         "--until", "2026-02-28", "--json",
     ])
 
@@ -124,13 +124,13 @@ def test_usage_report_daily_respects_date_window_and_unpriced_models(isolated_se
 
 
 def test_daily_requires_usage_report_and_empty_report_has_no_days(isolated_sessions, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--daily"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--daily"])
     with pytest.raises(SystemExit) as error:
         cli.main()
     assert error.value.code == 2
     assert "--daily requires --usage-report" in capsys.readouterr().err
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--usage-report", "--daily", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--usage-report", "--daily", "--json"])
     cli.main()
     payload = json.loads(capsys.readouterr().out)
     assert payload["days"] == []

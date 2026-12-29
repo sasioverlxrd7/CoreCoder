@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corecoder import cli, session
+from quillcoder import cli, session
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def test_continue_resumes_newest_valid_session_and_ignores_pins(isolated_session
     isolated_sessions.mkdir(exist_ok=True)
     (isolated_sessions / "session_20260303_000000_bad.json").write_text("{not json", encoding="utf-8")
     observed = _prepare_resume(monkeypatch, isolated_sessions)
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--continue"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--continue"])
 
     cli.main()
 
@@ -83,19 +83,19 @@ def test_continue_here_picks_newest_session_from_exact_directory(
     observed = _prepare_resume(monkeypatch, isolated_sessions)
     monkeypatch.chdir(here)
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--continue", "--here"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--continue", "--here"])
     cli.main()
     assert observed["session_id"] == "session_20260101_000000_here"
     assert observed["model"] == "here-model"
 
     observed.clear()
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--continue"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--continue"])
     cli.main()
     assert observed["session_id"] == "session_20260303_000000_away"
     assert observed["model"] == "away-model"
 
     observed.clear()
-    monkeypatch.setattr(sys, "argv", ["corecoder", "-c", "-p", "next step", "--model", "chosen"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "-c", "-p", "next step", "--model", "chosen"])
     cli.main()
     assert observed == {
         "session_id": None,
@@ -112,7 +112,7 @@ def test_continue_without_a_readable_session_is_offline_and_exits_one(
         pytest.fail("--continue must resolve the archive before booting a run")
 
     monkeypatch.setattr(cli.Config, "from_env", unexpected_init)
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--continue"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--continue"])
     with pytest.raises(SystemExit) as error:
         cli.main()
     captured = capsys.readouterr()
@@ -125,7 +125,7 @@ def test_continue_without_a_readable_session_is_offline_and_exits_one(
         json.dumps({"model": "m", "messages": None}), encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--continue", "--here"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--continue", "--here"])
     with pytest.raises(SystemExit) as error:
         cli.main()
     captured = capsys.readouterr()
@@ -143,7 +143,7 @@ def test_continue_without_a_readable_session_is_offline_and_exits_one(
     ],
 )
 def test_continue_rejects_conflicting_modes(isolated_sessions, monkeypatch, capsys, argv, message):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *argv])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *argv])
     with pytest.raises(SystemExit) as error:
         cli.main()
     captured = capsys.readouterr()

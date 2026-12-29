@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from corecoder.agent import Agent
-from corecoder.llm import LLM
+from quillcoder.agent import Agent
+from quillcoder.llm import LLM
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("CORECODER_LIVE_SMOKE"),

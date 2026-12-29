@@ -1,7 +1,7 @@
 """Session persistence - save and resume conversations.
 
 Claude Code maintains session state via QueryEngine (1295 lines).
-CoreCoder distills this to: JSON dump of messages + model config.
+QuillCoder distills this to: JSON dump of messages + model config.
 """
 
 import hashlib

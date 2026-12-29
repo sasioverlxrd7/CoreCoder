@@ -7,21 +7,21 @@ from pathlib import Path
 
 import pytest
 
-from corecoder import Agent, Config, cli
-from corecoder import session as session_module
-from corecoder.demo import ScriptedLLM
-from corecoder.hooks import Hooks
-from corecoder.instructions import (
+from quillcoder import Agent, Config, cli
+from quillcoder import session as session_module
+from quillcoder.demo import ScriptedLLM
+from quillcoder.hooks import Hooks
+from quillcoder.instructions import (
     INSTRUCTIONS_FILE,
     MAX_INSTRUCTIONS_BYTES,
     ProjectInstructionsError,
     load_project_instructions,
 )
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.permissions import Permission
-from corecoder.prompt import system_prompt
-from corecoder.tools.agent import AgentTool
-from corecoder.tools.write import WriteFileTool
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.permissions import Permission
+from quillcoder.prompt import system_prompt
+from quillcoder.tools.agent import AgentTool
+from quillcoder.tools.write import WriteFileTool
 from tests.conftest import repl_with
 
 
@@ -331,7 +331,7 @@ def test_cli_one_shot_includes_project_instructions(tmp_path, monkeypatch, capsy
     monkeypatch.chdir(tmp_path)
     _write_instructions(tmp_path, "CLI_PROJECT_RULE")
     monkeypatch.setattr(cli.Config, "from_env", lambda: Config(model="fixture", api_key="test-key"))
-    monkeypatch.setattr(sys, "argv", ["corecoder", "-p", "hi"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "-p", "hi"])
     created = []
 
     class FakeLLM:
@@ -363,7 +363,7 @@ def test_cli_stops_with_a_clear_error_for_invalid_instructions(tmp_path, monkeyp
     monkeypatch.chdir(tmp_path)
     (tmp_path / INSTRUCTIONS_FILE).write_bytes(b"\xff\xfe\x00bad")
     monkeypatch.setattr(cli.Config, "from_env", lambda: Config(model="fixture", api_key="test-key"))
-    monkeypatch.setattr(sys, "argv", ["corecoder", "-p", "hi"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "-p", "hi"])
 
     def unexpected(*args, **kwargs):
         raise AssertionError("startup must stop before building the LLM or loading MCP")

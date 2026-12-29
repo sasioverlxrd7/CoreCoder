@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from corecoder import checkpoints, cli, hooks, mcp, session
+from quillcoder import checkpoints, cli, hooks, mcp, session
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def isolated(tmp_path, monkeypatch):
 
 
 def _invoke(monkeypatch, *args):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
     cli.main()
 
 
@@ -107,7 +107,7 @@ def test_doctor_reports_local_setup_without_side_effects(isolated, monkeypatch, 
     _invoke(monkeypatch, "--doctor")
     text = capsys.readouterr()
     assert text.err == ""
-    assert "CoreCoder" in text.out
+    assert "QuillCoder" in text.out
     assert "Config: model=gpt-5.5 provider=openai" in text.out
     assert "API key: missing" in text.out
     assert "Project instructions: loaded, 10 bytes" in text.out

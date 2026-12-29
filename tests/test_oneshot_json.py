@@ -1,20 +1,20 @@
-"""Structured one-shot output: `corecoder -p PROMPT --json` prints one JSON object."""
+"""Structured one-shot output: `quillcoder -p PROMPT --json` prints one JSON object."""
 
 import json
 import sys
 
 import pytest
 
-from corecoder import cli
-from corecoder.agent import Agent
-from corecoder.demo import ScriptedLLM
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.permissions import Permission
-from corecoder.tools.write import WriteFileTool
+from quillcoder import cli
+from quillcoder.agent import Agent
+from quillcoder.demo import ScriptedLLM
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.permissions import Permission
+from quillcoder.tools.write import WriteFileTool
 
 
 def _parse(monkeypatch, argv):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *argv])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *argv])
     return cli._parse_args()
 
 
@@ -140,7 +140,7 @@ def test_main_json_reports_missing_api_key(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
     for key in ("CORECODER_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(sys, "argv", ["corecoder", "-p", "hi", "--json"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "-p", "hi", "--json"])
 
     with pytest.raises(SystemExit) as exc:
         cli.main()

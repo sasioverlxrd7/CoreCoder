@@ -8,17 +8,17 @@ from typing import ClassVar
 
 import pytest
 
-from corecoder import session
-from corecoder.agent import Agent
-from corecoder.context import ContextManager
-from corecoder.demo import ScriptedLLM
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.memory import MemoryConfig
-from corecoder.permissions import Permission
-from corecoder.session_log import SessionLog
-from corecoder.tools.base import Tool
-from corecoder.tools.todo import TodoWriteTool
-from corecoder.tools.write import WriteFileTool
+from quillcoder import session
+from quillcoder.agent import Agent
+from quillcoder.context import ContextManager
+from quillcoder.demo import ScriptedLLM
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.memory import MemoryConfig
+from quillcoder.permissions import Permission
+from quillcoder.session_log import SessionLog
+from quillcoder.tools.base import Tool
+from quillcoder.tools.todo import TodoWriteTool
+from quillcoder.tools.write import WriteFileTool
 
 
 @pytest.fixture(autouse=True)

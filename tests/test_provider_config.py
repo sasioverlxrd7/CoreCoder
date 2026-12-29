@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from corecoder import cli
-from corecoder import config as config_module
+from quillcoder import cli
+from quillcoder import config as config_module
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def isolated_provider_config(monkeypatch, tmp_path):
 
 
 def _run(monkeypatch, argv):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *argv])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *argv])
     cli.main()
 
 

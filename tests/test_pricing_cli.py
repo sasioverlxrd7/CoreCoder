@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from corecoder import cli, llm
+from quillcoder import cli, llm
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def isolated_pricing(monkeypatch, tmp_path):
 
 
 def _run(monkeypatch, argv):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *argv])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *argv])
     cli.main()
 
 

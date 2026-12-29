@@ -2,10 +2,10 @@
 
 import json
 
-from corecoder import Agent
-from corecoder import session as session_module
-from corecoder.demo import ScriptedLLM
-from corecoder.llm import LLMResponse
+from quillcoder import Agent
+from quillcoder import session as session_module
+from quillcoder.demo import ScriptedLLM
+from quillcoder.llm import LLMResponse
 from tests.conftest import repl_with
 
 

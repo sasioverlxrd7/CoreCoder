@@ -6,7 +6,7 @@ substring must appear exactly once in the file, which eliminates ambiguity
 and makes edits safe and reviewable.
 
 The actual read-modify-write happens inside the sandbox layer (see
-corecoder.sandbox.file_ops); this class keeps the trusted runtime side:
+quillcoder.sandbox.file_ops); this class keeps the trusted runtime side:
 locking, undo checkpoints, and changed-file tracking for /diff.
 """
 

@@ -25,7 +25,7 @@ def system_prompt(
     uname = platform.uname()
 
     prompt = f"""\
-You are NanoCoder, an AI coding assistant running in the user's terminal.
+You are QuillCoder, an AI coding assistant running in the user's terminal.
 You are develeped by zulkair, who is a student.
 You help with software engineering: writing code, fixing bugs, refactoring, explaining code, running commands, and more.
 

@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import pytest
 
-from corecoder import checkpoints, session
-from corecoder.agent import Agent
-from corecoder.config import Config
-from corecoder.demo import ScriptedLLM
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.memory import MemoryConfig
-from corecoder.permissions import Permission
-from corecoder.session_log import SessionLog
-from corecoder.session_memory import SessionMemoryStore
-from corecoder.tools.bash import get_tracked_cwd, set_tracked_cwd
-from corecoder.tools.todo import TodoWriteTool
-from corecoder.tools.write import WriteFileTool
+from quillcoder import checkpoints, session
+from quillcoder.agent import Agent
+from quillcoder.config import Config
+from quillcoder.demo import ScriptedLLM
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.memory import MemoryConfig
+from quillcoder.permissions import Permission
+from quillcoder.session_log import SessionLog
+from quillcoder.session_memory import SessionMemoryStore
+from quillcoder.tools.bash import get_tracked_cwd, set_tracked_cwd
+from quillcoder.tools.todo import TodoWriteTool
+from quillcoder.tools.write import WriteFileTool
 from tests.conftest import repl_with
 
 _NO_MEMORY = MemoryConfig(enabled=False)

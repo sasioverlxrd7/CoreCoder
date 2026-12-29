@@ -18,12 +18,12 @@ from pathlib import Path
 
 import pytest
 
-from corecoder.agent import Agent
-from corecoder.llm import LLM
-from corecoder.permissions import Permission
-from corecoder.sandbox import SandboxBroker, SandboxPolicy
-from corecoder.sandbox.broker import _linux_supported
-from corecoder.tools.bash import BashTool
+from quillcoder.agent import Agent
+from quillcoder.llm import LLM
+from quillcoder.permissions import Permission
+from quillcoder.sandbox import SandboxBroker, SandboxPolicy
+from quillcoder.sandbox.broker import _linux_supported
+from quillcoder.tools.bash import BashTool
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("CORECODER_LIVE_SMOKE"),

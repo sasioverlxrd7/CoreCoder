@@ -1,6 +1,6 @@
 """Sandbox launcher: the only place user-driven work enters a restricted process.
 
-Started fresh by the broker as ``python -m corecoder.sandbox.launcher``.  It
+Started fresh by the broker as ``python -m quillcoder.sandbox.launcher``.  It
 receives one JSON payload on stdin (request + serialized policy + whether the
 broker already attached it to a cgroup), applies every restriction in order,
 and then either ``execve``s the shell command (becoming the sandboxed process)

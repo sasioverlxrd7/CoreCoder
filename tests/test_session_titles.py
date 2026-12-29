@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from corecoder import cli, session
+from quillcoder import cli, session
 
 
 @pytest.fixture
@@ -21,7 +21,7 @@ def isolated_sessions(monkeypatch, tmp_path):
 
 
 def _invoke(monkeypatch, *args):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
     cli.main()
 
 
@@ -106,7 +106,7 @@ def test_invalid_title_leaves_the_archive_byte_identical(isolated_sessions, monk
     session.save_session([], "m", "saved")
     path = isolated_sessions / "saved.json"
     before = path.read_bytes()
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--rename-session", "saved", "--title", title])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--rename-session", "saved", "--title", title])
     with pytest.raises(SystemExit) as error:
         cli.main()
     result = capsys.readouterr()
@@ -121,7 +121,7 @@ def test_invalid_title_leaves_the_archive_byte_identical(isolated_sessions, monk
     ["--rename-session", "saved", "--title", "name", "--list-sessions"],
 ])
 def test_title_options_reject_incomplete_or_conflicting_modes(args, isolated_sessions, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
     with pytest.raises(SystemExit) as error:
         cli.main()
     assert error.value.code == 2 and "error:" in capsys.readouterr().err
@@ -133,7 +133,7 @@ def test_rename_errors_do_not_print_success_or_start_a_run(isolated_sessions, mo
     if session_id == "corrupt":
         isolated_sessions.mkdir()
         (isolated_sessions / "corrupt.json").write_text('{"model": "m", "messages": null}', encoding="utf-8")
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--rename-session", session_id, "--title", "name"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--rename-session", session_id, "--title", "name"])
     with pytest.raises(SystemExit) as error:
         cli.main()
     result = capsys.readouterr()

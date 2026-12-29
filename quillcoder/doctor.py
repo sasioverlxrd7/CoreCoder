@@ -1,4 +1,4 @@
-"""Offline setup checks behind `corecoder --doctor`.
+"""Offline setup checks behind `quillcoder --doctor`.
 
 Nothing here starts a model, hook or MCP server. The goal is to explain how
 this checkout and machine are configured without ever printing credentials.
@@ -253,7 +253,7 @@ def build_report(cwd: Path | None = None) -> dict:
     workspace = (Path(cwd) if cwd is not None else Path.cwd()).resolve()
     issues: list[dict] = []
     report = {
-        "corecoder": __version__,
+        "quillcoder": __version__,
         "python": platform.python_version(),
         "cwd": str(workspace),
         "config": _inspect_config(issues),
@@ -272,7 +272,7 @@ def build_report(cwd: Path | None = None) -> dict:
 def render_report(report: dict) -> str:
     """Format a doctor report for the terminal."""
     config = report["config"]
-    lines = [f"CoreCoder {report['corecoder']} | Python {report['python']} | {report['cwd']}", ""]
+    lines = [f"QuillCoder {report['quillcoder']} | Python {report['python']} | {report['cwd']}", ""]
     if "error" in config:
         lines.append(f"Config: error: {config['error']}")
     else:

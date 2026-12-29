@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from corecoder import cli, session
+from quillcoder import cli, session
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def isolated_sessions(monkeypatch, tmp_path):
 
 
 def _invoke(monkeypatch, *args):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
     cli.main()
 
 
@@ -98,7 +98,7 @@ def test_delete_session_reports_unlink_failure_without_claiming_success(
     ["--delete-session", "one", "--demo"],
 ])
 def test_delete_session_cannot_start_another_mode(args, isolated_sessions, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
 
     with pytest.raises(SystemExit) as error:
         cli.main()

@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from corecoder import checkpoints, cli
+from quillcoder import checkpoints, cli
 
 
 @pytest.fixture
@@ -17,7 +17,7 @@ def offline(monkeypatch):
 
 
 def _invoke(monkeypatch, *args):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
     cli.main()
 
 
@@ -77,7 +77,7 @@ def test_list_checkpoints_text_and_json_are_offline_and_do_not_change_files(
     assert "remove created file" in output
     assert "restore previous contents" in output
     assert "modified since the edit" in output
-    assert "corecoder --undo-checkpoints N" in output
+    assert "quillcoder --undo-checkpoints N" in output
     assert "old body" not in output and "new body" not in output and "created body" not in output
     assert {path.name: path.read_bytes() for path in (edited, created)} == before
 

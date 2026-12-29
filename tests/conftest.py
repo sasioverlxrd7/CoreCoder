@@ -2,10 +2,10 @@
 
 import pytest
 
-from corecoder import Config, checkpoints, cli
-from corecoder import config as config_module
-from corecoder import llm as llm_module
-from corecoder.tools import ALL_TOOLS
+from quillcoder import Config, checkpoints, cli
+from quillcoder import config as config_module
+from quillcoder import llm as llm_module
+from quillcoder.tools import ALL_TOOLS
 
 
 @pytest.fixture(autouse=True)

@@ -9,21 +9,21 @@ from typing import ClassVar
 
 import pytest
 
-from corecoder import checkpoints, cli, session
-from corecoder.agent import UNKNOWN_TOOL_RESULT, Agent
-from corecoder.config import Config
-from corecoder.demo import ScriptedLLM
-from corecoder.dream import collect_pending
-from corecoder.llm import LLMResponse, ToolCall
-from corecoder.memory import MemoryConfig
-from corecoder.permissions import Permission
-from corecoder.replay import inspect_open_turn
-from corecoder.session_log import SessionLog
-from corecoder.tools.base import Tool
-from corecoder.tools.bash import BashTool
-from corecoder.tools.edit import EditFileTool
-from corecoder.tools.read import ReadFileTool
-from corecoder.tools.write import WriteFileTool
+from quillcoder import checkpoints, cli, session
+from quillcoder.agent import UNKNOWN_TOOL_RESULT, Agent
+from quillcoder.config import Config
+from quillcoder.demo import ScriptedLLM
+from quillcoder.dream import collect_pending
+from quillcoder.llm import LLMResponse, ToolCall
+from quillcoder.memory import MemoryConfig
+from quillcoder.permissions import Permission
+from quillcoder.replay import inspect_open_turn
+from quillcoder.session_log import SessionLog
+from quillcoder.tools.base import Tool
+from quillcoder.tools.bash import BashTool
+from quillcoder.tools.edit import EditFileTool
+from quillcoder.tools.read import ReadFileTool
+from quillcoder.tools.write import WriteFileTool
 from tests.conftest import repl_with
 
 _NO_MEMORY = MemoryConfig(enabled=False)
@@ -382,7 +382,7 @@ def test_cli_resume_only_hints_and_continue_turn_resumes(monkeypatch, capsys):
     monkeypatch.setattr(cli, "load_project_instructions", lambda: "")
     monkeypatch.setattr(cli, "_repl", lambda agent, config: None)
 
-    monkeypatch.setattr(sys, "argv", ["corecoder", "-r", "hint"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "-r", "hint"])
     cli.main()
     out = capsys.readouterr().out
     assert "Unfinished turn 1" in out
@@ -390,7 +390,7 @@ def test_cli_resume_only_hints_and_continue_turn_resumes(monkeypatch, capsys):
     assert SessionLog("hint").turns()[-1]["status"] == "open"
 
     script.append(LLMResponse(content="resumed by flag", finish_reason="stop"))
-    monkeypatch.setattr(sys, "argv", ["corecoder", "-r", "hint", "--continue-turn"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "-r", "hint", "--continue-turn"])
     cli.main()
     out = capsys.readouterr().out
     assert "resumed by flag" in out
@@ -398,7 +398,7 @@ def test_cli_resume_only_hints_and_continue_turn_resumes(monkeypatch, capsys):
 
 
 def test_cli_continue_turn_requires_resume(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["corecoder", "--continue-turn"])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", "--continue-turn"])
     with pytest.raises(SystemExit) as error:
         cli.main()
     assert error.value.code == 2

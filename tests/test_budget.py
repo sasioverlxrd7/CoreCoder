@@ -8,8 +8,8 @@ from unittest import mock
 
 import pytest
 
-from corecoder.config import Config
-from corecoder.llm import LLM, LiteLLM
+from quillcoder.config import Config
+from quillcoder.llm import LLM, LiteLLM
 
 
 def _stream(content="ok", prompt=1000, completion=500):
@@ -25,7 +25,7 @@ def _llm(budget, model="gpt-4o-mini"):
 
 
 def test_minimax_m4_budget_uses_the_models_token_rates(monkeypatch, tmp_path):
-    monkeypatch.setattr("corecoder.llm.PRICING_FILE", tmp_path / "pricing.json")
+    monkeypatch.setattr("quillcoder.llm.PRICING_FILE", tmp_path / "pricing.json")
     llm = _llm(0.002, model="MiniMax-M4")
     llm.client.chat.completions.create.return_value = _stream(prompt=1000, completion=500)
     llm.chat(messages=[{"role": "user", "content": "hi"}])

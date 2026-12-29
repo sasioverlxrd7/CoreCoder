@@ -5,8 +5,8 @@ from unittest import mock
 
 import pytest
 
-from corecoder.config import Config
-from corecoder.llm import LLM, LiteLLM, LLMResponse
+from quillcoder.config import Config
+from quillcoder.llm import LLM, LiteLLM, LLMResponse
 
 # ---------------------------------------------------------------------------
 # Fake streaming response (matches OpenAI stream chunk format)
@@ -211,7 +211,7 @@ class TestChat:
             _make_stream(["fallback"]),
         ]
 
-        with mock.patch("corecoder.llm.time.sleep"):
+        with mock.patch("quillcoder.llm.time.sleep"):
             result = llm.chat(messages=[{"role": "user", "content": "hi"}])
 
         assert result.content == "fallback"
@@ -237,7 +237,7 @@ class TestConfigProvider:
             assert config.provider == "litellm"
 
     def test_cli_picks_litellm_class(self):
-        from corecoder.llm import LiteLLM
+        from quillcoder.llm import LiteLLM
         config = Config(provider="litellm", model="anthropic/claude-3-haiku", api_key="k")
         llm_cls = LiteLLM if config.provider == "litellm" else LLM
         assert llm_cls is LiteLLM

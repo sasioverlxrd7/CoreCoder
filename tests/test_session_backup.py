@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from corecoder import cli, session
+from quillcoder import cli, session
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def isolated_sessions(monkeypatch, tmp_path):
 
 
 def _invoke(monkeypatch, *args):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
     cli.main()
 
 
@@ -320,7 +320,7 @@ def test_restore_rejects_missing_or_unusable_backup_directories(
     ["--backup-sessions", "one", "--restore-sessions", "two"],
 ])
 def test_backup_commands_reject_conflicting_modes(args, isolated_sessions, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["corecoder", *args])
+    monkeypatch.setattr(sys, "argv", ["quillcoder", *args])
 
     with pytest.raises(SystemExit) as error:
         cli.main()

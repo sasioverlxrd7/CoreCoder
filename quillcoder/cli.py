@@ -70,7 +70,7 @@ err_console = Console(stderr=True)
 
 def _parse_args():
     p = argparse.ArgumentParser(
-        prog="corecoder",
+        prog="quillcoder",
         description="Minimal AI coding agent. Works with any OpenAI-compatible LLM.",
     )
     p.add_argument("-m", "--model", help="Model name (default: $CORECODER_MODEL or gpt-5.5)")
@@ -799,7 +799,7 @@ def main():
             from .checkpoints import pending_entries
             print(json.dumps(pending_entries()))
         else:
-            _show_checkpoints(hint="corecoder --undo-checkpoints N")
+            _show_checkpoints(hint="quillcoder --undo-checkpoints N")
         return
 
     if args.undo_checkpoints is not None:
@@ -1310,7 +1310,7 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
     mode = "auto-approve every tool call (--yes)" if (perm and perm.allow_all) else "ask before mutating tools"
     mcp_count = sum(1 for t in agent.tools if t.name.startswith("mcp__"))
     console.print(Panel(
-        f"[bold]CoreCoder[/bold] v{__version__}\n"
+        f"[bold]QuillCoder[/bold] v{__version__}\n"
         f"Model: [cyan]{config.model}[/cyan]"
         + (f"  Base: [dim]{config.base_url}[/dim]" if config.base_url else "")
         + f"\nPermissions: [cyan]{mode}[/cyan]"
@@ -1528,7 +1528,7 @@ def _repl(agent: Agent, config: Config, *, session_id: str | None = None):
             )
             agent.session_id = session_id
             console.print(f"[green]Session saved: {session_id}[/green]")
-            console.print(f"Resume with: corecoder -r {session_id}")
+            console.print(f"Resume with: quillcoder -r {session_id}")
             continue
         if user_input in ("/pin", "/unpin"):
             if session_id is None:
@@ -1741,12 +1741,12 @@ def _show_help():
         "  /skills        List workspace skills (.corecoder/skills/<name>/SKILL.md)\n"
         "  /skill <name>  Preview a skill; add a task after the name to run it\n"
         "  /mcp           MCP server status; /mcp reconnect <name> revives a dead one\n"
-        "  quit           Exit CoreCoder\n"
+        "  quit           Exit QuillCoder\n"
         "\n"
         "[bold]Input:[/bold]\n"
         "  Enter          Submit message\n"
         "  Esc+Enter      Insert newline (for pasting code)",
-        title="CoreCoder Help",
+        title="QuillCoder Help",
         border_style="dim",
     ))
 
